@@ -25,7 +25,7 @@ jobs:
               uses: actions/checkout@v4
 
             - name: Initialize CodeQL
-              uses: github/codeql-action/init@v3
+              uses: github/codeql-action/init@v4
               with:
                   languages: python
                   queries: security-extended
@@ -33,7 +33,7 @@ jobs:
 
             # Python analysis is extraction-based; no build needed for interpreted code.
             - name: Perform CodeQL Analysis
-              uses: github/codeql-action/analyze@v3
+              uses: github/codeql-action/analyze@v4
               with:
                   category: "/language:python"
 
@@ -47,14 +47,14 @@ jobs:
               uses: actions/checkout@v4
 
             - name: Initialize CodeQL
-              uses: github/codeql-action/init@v3
+              uses: github/codeql-action/init@v4
               with:
                   languages: javascript-typescript
                   queries: security-extended
                   config-file: ./.github/codeql/codeql-config.yml
 
             - name: Perform CodeQL Analysis
-              uses: github/codeql-action/analyze@v3
+              uses: github/codeql-action/analyze@v4
               with:
                   category: "/language:javascript-typescript"
 
@@ -68,9 +68,9 @@ jobs:
     # codeql-action/init's tracer watches the same compile processes that
     # colcon produces.
     #
-    # The firmware directory is excluded via codeql-config.yml because it
-    # targets bare-metal ARM (arm-none-eabi toolchain) and cannot be built in
-    # a standard Linux container.
+    # firmware/ is skipped because it carries a COLCON_IGNORE marker, so
+    # colcon never enters it; its bare-metal ARM (arm-none-eabi) sources
+    # cannot be built in this container anyway.
     # --------------------------------------------------------------------------
     analyze-cpp:
         name: Analyze (C++)
@@ -87,7 +87,7 @@ jobs:
               uses: actions/checkout@v4
 
             - name: Initialize CodeQL
-              uses: github/codeql-action/init@v3
+              uses: github/codeql-action/init@v4
               with:
                   languages: cpp
                   queries: security-extended
@@ -112,6 +112,6 @@ jobs:
                     --event-handlers console_direct+
 
             - name: Perform CodeQL Analysis
-              uses: github/codeql-action/analyze@v3
+              uses: github/codeql-action/analyze@v4
               with:
                   category: "/language:cpp"
