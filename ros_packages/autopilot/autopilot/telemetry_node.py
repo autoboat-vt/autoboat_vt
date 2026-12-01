@@ -1,4 +1,3 @@
-import base64
 import hashlib
 import json
 import os
@@ -7,7 +6,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
-import cv2
 import numpy as np
 import numpy.typing as npt
 import requests

@@ -14,7 +14,6 @@
 # then these packages will be installed automatically for you.
 
 
-
 # Coordinate Conversions for the autopilot
 navpy
 pygeodesy
@@ -47,19 +46,17 @@ click                  # required only for the sailboat simulation
 requests
 
 
-
 # Documentation
 mkdocs
 mkdocs-material
-
 
 
 # Groundstation
 urllib3
 QtAwesome
 QtPy
-pyside6
-jsonc-parser
+PySide6
+PySide6-Addons[webengine]
 pyqtgraph
 PyYAML
 pytz
@@ -69,10 +66,10 @@ shapely               # geospatial ops for the ocean layer (blocking land waypoi
 pyshp                 # reads the Natural Earth shapefile used by the ocean layer
 
 
-
 # Misc / Generally useful
 numpy==1.26.4
 docker
 ruff
 pynput
+jsonc-parser
 # jetson-stats

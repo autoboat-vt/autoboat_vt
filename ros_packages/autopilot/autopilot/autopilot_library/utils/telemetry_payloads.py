@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import ctypes
-from typing import ClassVar, Final
+from typing import ClassVar
 
 from typing_extensions import override
 
@@ -29,7 +29,7 @@ class BoatStatusPayload(ctypes.LittleEndianStructure):
     # 1 byte alignment (no padding)
     _pack_: ClassVar[int] = 1
 
-    four_byte_fields: Final[tuple[tuple[str, ctypes._SimpleCData], ...]] = (
+    four_byte_fields: ClassVar[tuple[tuple[str, ctypes._SimpleCData], ...]] = (
         ("latitude", ctypes.c_float),
         ("longitude", ctypes.c_float),
         ("distance_to_next_waypoint", ctypes.c_float),
@@ -43,7 +43,7 @@ class BoatStatusPayload(ctypes.LittleEndianStructure):
         ("rudder_angle_error", ctypes.c_float),
     )
 
-    one_byte_fields: Final[tuple[tuple[str, ctypes._SimpleCData], ...]] = (
+    one_byte_fields: ClassVar[tuple[tuple[str, ctypes._SimpleCData], ...]] = (
         ("current_waypoint_index", ctypes.c_ubyte),
         ("boat_control_mode", ctypes.c_ubyte),
     )
@@ -89,10 +89,7 @@ class SailboatStatusPayload(BoatStatusPayload):
     :class:`BoatStatusPayload`
     """
 
-    # 1 byte alignment (no padding)
-    _pack_: ClassVar[int] = 1
-
-    sail_four_byte_fields: Final[tuple[tuple[str, ctypes._SimpleCData], ...]] = (
+    sail_four_byte_fields: ClassVar[tuple[tuple[str, ctypes._SimpleCData], ...]] = (
         ("true_wind_speed", ctypes.c_float),
         ("true_wind_angle", ctypes.c_float),
         ("apparent_wind_speed", ctypes.c_float),
@@ -102,7 +99,7 @@ class SailboatStatusPayload(BoatStatusPayload):
         ("sail_angle_error", ctypes.c_float),
     )
 
-    sail_one_byte_fields: Final[tuple[tuple[str, ctypes._SimpleCData], ...]] = (("boat_autopilot_state", ctypes.c_ubyte),)
+    sail_one_byte_fields: ClassVar[tuple[tuple[str, ctypes._SimpleCData], ...]] = (("boat_autopilot_state", ctypes.c_ubyte),)
 
     _fields_: ClassVar[tuple[tuple[str, ctypes._SimpleCData], ...]] = (
         sail_four_byte_fields + sail_one_byte_fields
@@ -140,10 +137,7 @@ class MotorboatStatusPayload(BoatStatusPayload):
     :class:`BoatStatusPayload`
     """
 
-    # 1 byte alignment (no padding)
-    _pack_: ClassVar[int] = 1
-
-    motor_four_byte_fields: Final[tuple[tuple[str, ctypes._SimpleCData], ...]] = (
+    motor_four_byte_fields: ClassVar[tuple[tuple[str, ctypes._SimpleCData], ...]] = (
         ("rpm", ctypes.c_float),
         ("duty_cycle", ctypes.c_float),
         ("amp_hours", ctypes.c_float),
@@ -157,7 +151,7 @@ class MotorboatStatusPayload(BoatStatusPayload):
         ("time_since_vesc_startup", ctypes.c_float),
     )
 
-    motor_one_byte_fields: Final[tuple[tuple[str, ctypes._SimpleCData], ...]] = ()
+    motor_one_byte_fields: ClassVar[tuple[tuple[str, ctypes._SimpleCData], ...]] = ()
 
     _fields_: ClassVar[tuple[tuple[str, ctypes._SimpleCData], ...]] = motor_four_byte_fields + motor_one_byte_fields
     _field_names: ClassVar[tuple[str, ...]] = tuple(name for name, _ in _fields_)
@@ -181,7 +175,13 @@ class MotorboatStatusPayload(BoatStatusPayload):
 
 
 class DifferentialThrustMotorboatStatusPayload(MotorboatStatusPayload):
-    """Motorboat telemetry extended with measured RPM for each propeller."""
+    """
+    Motorboat telemetry extended with measured RPM for each propeller.
+    
+    Inherits
+    --------
+    :class:`MotorboatStatusPayload`
+    """
 
     _fields_: ClassVar[tuple[tuple[str, ctypes._SimpleCData], ...]] = (
         ("port_propeller_rpm", ctypes.c_float),
@@ -196,6 +196,17 @@ class DifferentialThrustMotorboatStatusPayload(MotorboatStatusPayload):
     @classmethod
     @override
     def construct_mapping(cls) -> list[list[str]]:
-        return MotorboatStatusPayload.construct_mapping() + [
-            [field_name, field_type.__name__] for field_name, field_type in cls._fields_
-        ]
+        """
+        Constructs a mapping of the differential thrust motorboat status payload field names to
+        their corresponding data types.
+        
+        Returns
+        -------
+        `list[list[str]]`
+            A list of lists, where each inner list contains the field name
+            and data type of a field in the differential thrust motorboat status payload.
+        """
+
+        parent_mapping = MotorboatStatusPayload.construct_mapping()
+        child_mapping = [[field_name, field_type.__name__] for field_name, field_type in cls._fields_]
+        return parent_mapping + child_mapping

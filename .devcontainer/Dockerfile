@@ -82,8 +82,7 @@ RUN groupadd --gid $USER_GID $USERNAME \
 # -------------------------------
 # Install RealSense / OSRF Gazebo (Separate due to repos)
 # -------------------------------
-RUN add-apt-repository ppa:longsleep/golang-backports -y \
-    && curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | apt-key add - \
+RUN curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | apt-key add - \
     && curl -s https://packages.osrfoundation.org/gazebo.gpg --output /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | tee /etc/apt/sources.list.d/gazebo-stable.list > /dev/null \
     && apt-get update && apt-get install -y --no-install-recommends \
@@ -93,25 +92,6 @@ RUN add-apt-repository ppa:longsleep/golang-backports -y \
          apt-get install -y --no-install-recommends gz-harmonic ros-humble-ros-gzharmonic; \
        fi \
     && rm -rf /var/lib/apt/lists/*
-
-
-
-# -------------------------------
-# Ensure that qt5 is installed properly so pyqt installation works
-# -------------------------------
-RUN if [ "$TARGETARCH" = "arm64" ]; then \
-      echo "Building for ARM64. Installing pre-compiled system packages via apt."; \
-      apt-get update && apt-get install -y python3-pyqt5 python3-pyqt5.qtwebengine && rm -rf /var/lib/apt/lists/*; \
-   fi
-
-USER $USERNAME
-
-RUN if [ "$TARGETARCH" = "amd64" ]; then \
-      echo "Building for x86_64. Safe to download PyQt binaries via pip."; \
-      pip install PyQt5==5.15.11 PyQtWebEngine==5.15.7; \
-   fi
-
-
 
 
 

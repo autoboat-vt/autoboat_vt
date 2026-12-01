@@ -6,6 +6,12 @@
 
 AUTOBOAT_USER_HOME="/home/autoboat_user"
 
+AUTOBOAT_GIT_CONFIG="$AUTOBOAT_USER_HOME/.gitconfig.autoboat"
+cp /home/ws/.devcontainer/gitconfig "$AUTOBOAT_GIT_CONFIG"
+if ! git config --global --get-all include.path | grep -Fxq "$AUTOBOAT_GIT_CONFIG"; then
+    git config --global --add include.path "$AUTOBOAT_GIT_CONFIG"
+fi
+
 # This is very unsafe lol but I need this to be able to access docker from inside of the dev container for the sim. 
 # Do not remove unless we are releasing this software as a product
 echo "sudo chmod 777 /var/run/docker.sock" >> $AUTOBOAT_USER_HOME/.bashrc
