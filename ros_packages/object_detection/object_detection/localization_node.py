@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from copy import copy
 from threading import Lock
 
 import numpy as np
@@ -62,12 +63,7 @@ class LocalizationNode(Node):
                                  callback=self._localization_parameters_callback, qos_profile=10)
 
         self.position_lock = Lock()
-        self.current_position = { # position of the left camera, not the gps sensor
-            "x": 0,
-            "y": 0,
-            "z": 0,
-            "head": 0 # default to true east. Heading is radians counterclockwise of true east
-        }
+        self.current_position = Pose() # position of the left camera, not the gps sensor
         self.origin_position = {
             "latitude": 0,
             "longitude": 0,
@@ -80,7 +76,7 @@ class LocalizationNode(Node):
         self.stereo_matcher = StereoMatcher(self.get_logger().info, self.cam_list)
         self.stereo_weight = 0.5 # Weight between stereo and triangulation results. 0.5 = even weight.
                                  # < 0.5 means triangulation is more important
-        self.localization_filter = LocalizationFilter()
+        self.localization_filter = LocalizationFilter(self.get_logger().info)
 
     def _read_default_parameters(self) -> None:
         try:
@@ -98,7 +94,7 @@ class LocalizationNode(Node):
     def _heading_callback(self, msg: Float32) -> None:
         # Heading input is degrees counterclockwise from east. Convert to radians
         with self.position_lock:
-            self.current_position["head"] = np.radians(msg.data)
+            self.current_position.head = np.radians(msg.data)
             self.valid_heading = True
 
     def _position_callback(self, msg: NavSatFix) -> None:
@@ -114,37 +110,25 @@ class LocalizationNode(Node):
                 forward = self.cam_list[0]["gps_dist"]
                 right = 0 - self.cam_list[0]["baseline"] / 2 # using the left camera.
 
-                d_x = np.cos(self.current_position["head"]) * forward + np.sin(self.current_position["head"]) * right
-                d_y = np.sin(self.current_position["head"]) * forward - np.cos(self.current_position["head"]) * right
-                self.current_position["x"] = enu[0] + d_y
-                self.current_position["y"] = enu[1] + d_x
-                self.current_position["z"] = self.cam_list[0]["altitude"] # We could set it to enu[2]
+                d_x = np.cos(self.current_position.head) * forward + np.sin(self.current_position.head) * right
+                d_y = np.sin(self.current_position.head) * forward - np.cos(self.current_position.head) * right
+                self.current_position.x = enu[0] + d_y
+                self.current_position.y = enu[1] + d_x
+                self.current_position.z = self.cam_list[0]["altitude"] # We could set it to enu[2]
 
     def _localization_parameters_callback(self, msg: String) -> None:
         new_parameters_json = json.loads(msg.data)
-        # TODO: change to if (key in new_parameters)...
-        for key in new_parameters_json:
-            match (key):
-                case "buffer_window_size":
-                    self._update_buffer_window(new_parameters_json[key])
-                case "iou_threshold":
-                    self._update_iou_threshold(new_parameters_json[key])
-                case "update_rate":
-                    self._update_publish_frequency(new_parameters_json[key])
-                case _:
-                    self.get_logger().warn(f"Parameter {key} not recognized, ignoring")
+        if "buffer_window_size" in new_parameters_json:
+            self._update_buffer_window(new_parameters_json["buffer_window_size"])
+        if "iou_threshold" in new_parameters_json:
+            self._update_iou_threshold(new_parameters_json["iou_threshold"])
 
     def _object_detection_callback(self, msg: ObjectDetectionResultsList) -> None:
         if not self.valid_origin_position or not self.valid_heading:
             return
         with self.position_lock:
             # Copy position data so it doesn't change mid-calculation
-            curr_pos = {
-                "x": self.current_position["x"],
-                "y": self.current_position["y"],
-                "z": self.current_position["z"],
-                "head": self.current_position["head"]
-            }
+            curr_pos = copy(self.current_position)
         frame_results = msg.detection_results
         stereo_objs: list[list[BBox]] = []
         # Use the right frame for stereo only. Use the left as the primary and for triangulation
@@ -174,15 +158,15 @@ class LocalizationNode(Node):
     def _calc_frustum(self, curr_pos: dict[float, float, float, float]) -> Frustum:
         # For now assume camera is level
         forward = np.array([ # normalized forward vector of the camera
-            np.cos(curr_pos["head"]),
-            np.sin(curr_pos["head"]),
+            np.cos(curr_pos.head),
+            np.sin(curr_pos.head),
             0])
         right = np.array([ # normalized right vector of the camera
-            np.cos(curr_pos["head"] - np.pi / 2),
-            np.sin(curr_pos["head"] - np.pi / 2),
+            np.cos(curr_pos.head - np.pi / 2),
+            np.sin(curr_pos.head - np.pi / 2),
             0])
         up = np.array([0, 0, 1]) # normalized up vector of the camera
-        position = np.array([curr_pos["x"], curr_pos["y"], curr_pos["z"]])
+        position = np.array([curr_pos.x, curr_pos.y, curr_pos.z])
         near_clip = 0.5 # distance to close end of frustum
         far_clip = 2000 # distance to far end of frustum. would need real testing
         vfov = 2 * np.arctan(self.cam_list[0]["height"] / 2 / self.cam_list[0]["focal_px"])

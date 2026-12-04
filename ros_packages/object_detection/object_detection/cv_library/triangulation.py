@@ -31,9 +31,9 @@ class ObjectTriangulator:
         results: LocalizationResultsMap = {}
         for bbox in obj_list:
             oid = bbox.object_id
-            bearing = np.arctan((bbox.c_x - self.cam_list[0]["c_x"]) / self.cam_list[0]["focal_px"]) + pos["head"]
+            bearing = np.arctan((bbox.c_x - self.cam_list[0]["c_x"]) / self.cam_list[0]["focal_px"]) + pos.head
             a_new = np.array([-np.sin(bearing), np.cos(bearing)])
-            b_new = np.array([-np.sin(bearing) * pos["x"] + np.cos(bearing) * pos["y"]])
+            b_new = np.array([-np.sin(bearing) * pos.x + np.cos(bearing) * pos.y])
             bearing %= np.pi
             if oid in self.obj_tracks:
                 # np.vstack is kinda slow, could be optimized. It copies every row
@@ -62,13 +62,9 @@ class ObjectTriangulator:
     
     def _can_triangulate(self, oid: int) -> bool:
         # Find any two bearings that are at least 5 degrees apart
-        orientations = [
-            bearing % np.pi
-            for bearing in self.obj_tracks[oid].bearings
-        ]
-        for i in range(len(orientations)):
-            for j in range(len(orientations)-1, i, -1):
-                diff = abs(orientations[i] - orientations[j])
+        for i in range(len(self.obj_tracks[oid].bearings)):
+            for j in range(len(self.obj_tracks[oid].bearings)-1, i, -1):
+                diff = abs(self.obj_tracks[oid].bearings[i] - self.obj_tracks[oid].bearings[j])
                 ang_diff = min(diff, np.pi - diff)
                 if (ang_diff >= self.min_baseline):
                     return True

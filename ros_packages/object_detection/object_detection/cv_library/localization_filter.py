@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from itertools import combinations
 
 import numpy as np
@@ -23,7 +24,8 @@ class FilteredResult:
         self.last_frame = -1 # Last time this object was updated
 
 class LocalizationFilter:
-    def __init__(self) -> None:
+    def __init__(self, info_callback: Callable[[str]]) -> None:
+        self.info_callback = info_callback
         self.trust_threshold = 15
         self.max_trust = 60
         self.trust_hit = 2 # Increase trust by this amount when we see it
@@ -55,8 +57,8 @@ class LocalizationFilter:
         tracks_to_delete = {}
 
         for obj1, obj2 in combinations(self.results.values(), 2):
-            if (obj1.cid == obj2.cid and self._dist(obj1, obj2) <= self.duplicate_threshold):
-                # tracks_to_delete.append(self._merge_tracks(obj1, obj2))
+            if (obj1.cid == obj2.cid and obj1.oid not in tracks_to_delete and obj2.oid not in tracks_to_delete
+                and self._dist(obj1, obj2) <= self.duplicate_threshold):
                 tracks_to_delete[self._merge_tracks(obj1, obj2)] = True
         for oid in tracks_to_delete:
             del self.results[oid]

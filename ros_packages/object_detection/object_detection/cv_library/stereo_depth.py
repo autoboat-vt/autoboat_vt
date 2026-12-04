@@ -38,7 +38,7 @@ class StereoMatcher:
                 results[left_obj.object_id] = (left_obj.class_id, left_obj.class_name, pos)
                 self.info_callback(f"Paired object {left_obj.object_id} to {right_obj.object_id}. "
                                    f"Distance: "
-                                   f"{np.linalg.norm(pos - np.array([curr_pos['x'], curr_pos['y'], curr_pos['z']])):.2f} meters")
+                                   f"{np.linalg.norm(pos - np.array([curr_pos.x, curr_pos.y, curr_pos.z])):.2f} meters")
         return results
 
     def _get_cost(self, left: BBox, right: BBox) -> float:
@@ -75,7 +75,7 @@ class StereoMatcher:
     def _calc_pos(self, left_obj: BBox, right_obj: BBox, curr_pos: dict[float, float, float]) -> NDArray[np.float64]:
         depth = (self.cam_list[0]['focal_px'] * self.cam_list[0]['baseline']) / (left_obj.c_x - right_obj.c_x)
         right = (left_obj.c_x - self.cam_list[0]["c_x"]) * depth / self.cam_list[0]["focal_px"]
-        d_x = depth * np.cos(curr_pos["head"]) + right * np.sin(curr_pos["head"])
-        d_y = depth * np.sin(curr_pos["head"]) - right * np.cos(curr_pos["head"])
+        d_x = depth * np.cos(curr_pos.head) + right * np.sin(curr_pos.head)
+        d_y = depth * np.sin(curr_pos.head) - right * np.cos(curr_pos.head)
         # maybe we need to calculate elevation? over 1 km the z-coordinate drops 0.1 meters
-        return np.array([d_x + curr_pos['x'], d_y + curr_pos['y'], 0.2])
+        return np.array([d_x + curr_pos.x, d_y + curr_pos.y, 0.2])
