@@ -1,9 +1,10 @@
 from collections.abc import Callable
 
 import numpy as np
+from numpy.typing import NDArray
 from scipy.optimize import linear_sum_assignment
 
-from .bbox import BBox
+from .cv_dataclasses import BBox, LocalizationResultsMap
 
 DUMMY_COST = 1e12 # dummy cost so it doesn't error for linear_sum_assignment when a row or column is all infinite
 
@@ -21,12 +22,12 @@ class StereoMatcher:
         self.cam_list = cam_list
 
     def process_stereo(self, objs_left: list[BBox], objs_right: list[BBox],
-                       curr_pos: dict[float, float, float]) -> list[dict[int, int, float, float, float, float]]:
+                       curr_pos: dict[float, float, float]) -> LocalizationResultsMap:
         """Calculate positions of objects using stereo depth."""
         self.info_callback("Received new objects")
         cost_matrix, row_ind, col_ind = self._match_points(objs_left, objs_right)
 
-        results = []
+        results: LocalizationResultsMap = {}
         for i in range(len(row_ind)):
             row = row_ind[i]
             col = col_ind[i]
@@ -34,8 +35,8 @@ class StereoMatcher:
                 left_obj = objs_left[row]
                 right_obj = objs_right[col]
                 pos = self._calc_pos(left_obj, right_obj, curr_pos)
-                results.append((left_obj.object_id, left_obj.class_id, pos))
-                self.info_callback(f"Paired object {left_obj.object_id} to {right_obj.object_id}."
+                results[left_obj.object_id] = (left_obj.class_id, left_obj.class_name, pos)
+                self.info_callback(f"Paired object {left_obj.object_id} to {right_obj.object_id}. "
                                    f"Distance: "
                                    f"{np.linalg.norm(pos - np.array([curr_pos['x'], curr_pos['y'], curr_pos['z']])):.2f} meters")
         return results
@@ -60,7 +61,7 @@ class StereoMatcher:
         
         return (w_x * x_diff) + (w_y * y_diff) + (w_h * h_diff)
 
-    def _match_points(self, left: list[BBox], right: list[BBox]) -> tuple[list[int], list[int]]:
+    def _match_points(self, left: list[BBox], right: list[BBox]) -> tuple[NDArray[np.float64], list[int], list[int]]:
         cost_matrix = np.empty((len(left), len(right)))
         # Cost matrix
         # Left points make rows
@@ -71,7 +72,7 @@ class StereoMatcher:
         row_ind, col_ind = linear_sum_assignment(cost_matrix)
         return (cost_matrix, row_ind, col_ind)
     
-    def _calc_pos(self, left_obj: BBox, right_obj: BBox, curr_pos: dict[float, float, float]) -> np.array:
+    def _calc_pos(self, left_obj: BBox, right_obj: BBox, curr_pos: dict[float, float, float]) -> NDArray[np.float64]:
         depth = (self.cam_list[0]['focal_px'] * self.cam_list[0]['baseline']) / (left_obj.c_x - right_obj.c_x)
         right = (left_obj.c_x - self.cam_list[0]["c_x"]) * depth / self.cam_list[0]["focal_px"]
         d_x = depth * np.cos(curr_pos["head"]) + right * np.sin(curr_pos["head"])

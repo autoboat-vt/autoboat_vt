@@ -18,8 +18,8 @@ set(msg_files
   "msg/ObjectDetectionResult.msg"
   "msg/ObjectDetectionFrameResults.msg"
   "msg/ObjectDetectionResultsList.msg"
-  "msg/TriangulationResult.msg"
-  "msg/TriangulationResultsList.msg"
+  "msg/LocalizedObject.msg"
+  "msg/LocalizationResults.msg"
   "msg/JetsonStats.msg"
 )
 
