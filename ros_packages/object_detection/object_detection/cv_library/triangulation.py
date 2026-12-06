@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from .cv_dataclasses import BBox, LocalizationResultsMap, TriangulationParameters
+from .cv_dataclasses import BBox, LocalizationResultsMap, TriangulationParameters, Pose
 
 
 @dataclass(slots=True, eq=False)
@@ -24,7 +24,7 @@ class ObjectTriangulator:
         self.params = TriangulationParameters()
         self.obj_tracks: dict[int, Track] = {} # {oid: {A, b, bearings}}
 
-    def triangulate(self, obj_list: list[BBox], pos: dict[str, float]) -> LocalizationResultsMap:
+    def triangulate(self, obj_list: list[BBox], pos: Pose) -> LocalizationResultsMap:
         """Add detection results to triangulation matrices and triangulate if possible."""
         # Currently does not account for z change as we get farther from the origin.
         results: LocalizationResultsMap = {}
@@ -69,12 +69,10 @@ class ObjectTriangulator:
                     return True
         return False
 
-    def delete_track(self, oid: int) -> bool:
+    def delete_track(self, oid: int) -> None:
         """Delete a track. Useful when the localization filter says we aren't tracking it anymore."""
         if (oid in self.obj_tracks):
             del self.obj_tracks[oid]
-            return True
-        return False
     
     def update_parameters(self, new_params: dict[str, int | float]) -> None:
         """Update parameters."""

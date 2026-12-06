@@ -25,7 +25,7 @@ class FilteredResult:
         self.last_frame = -1 # Last time this object was updated
 
 class LocalizationFilter:
-    def __init__(self, info_callback: Callable[[str]]) -> None:
+    def __init__(self, info_callback: Callable[[str], None], delete_track_callback: Callable[[int], None]) -> None:
         self.info_callback = info_callback
         self.params = LocalizationFilterParameters()
         self.results: dict[int, FilteredResult] = {}
@@ -57,6 +57,7 @@ class LocalizationFilter:
                 tracks_to_delete[self._merge_tracks(obj1, obj2)] = True
         for oid in tracks_to_delete:
             del self.results[oid]
+            self.delete_track_callback(oid)
 
     def _merge_tracks(self, obj1: FilteredResult, obj2: FilteredResult) -> int:
         # Merge sort. Returns the id to delete

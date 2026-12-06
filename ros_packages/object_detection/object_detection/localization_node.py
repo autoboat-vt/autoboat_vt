@@ -65,7 +65,7 @@ class LocalizationNode(Node):
 
         self.triangulator = ObjectTriangulator(self.get_logger().info, self.cam_list)
         self.stereo_matcher = StereoMatcher(self.get_logger().info, self.cam_list)
-        self.localization_filter = LocalizationFilter(self.get_logger().info)
+        self.localization_filter = LocalizationFilter(self.get_logger().info, self.triangulator.delete_track)
 
     def _read_default_parameters(self) -> None:
         try:
@@ -210,16 +210,6 @@ class LocalizationNode(Node):
         self.triangulator.update_parameters(new_params)
         self.stereo_matcher.update_parameters(new_params)
         self.localization_filter.update_parameters(new_params)
-
-    def _update_buffer_window(self, new_buffer_window: int) -> None:
-        self.triangulator.buffer_window = new_buffer_window
-        self.parameters["buffer_window_size"] = new_buffer_window
-        self.info_callback(f"Updated buffer window to {new_buffer_window}")
-
-    def _update_iou_threshold(self, new_iou_threshold: float) -> None:
-        self.triangulator.iou_threshold = new_iou_threshold
-        self.parameters["iou_threshold"] = new_iou_threshold
-        self.info_callback(f"Updated IOU threshold to {new_iou_threshold}")
 
     def _publish_results(self, results: LocalizationResultsMap) -> None:
         msg = LocalizationResults()

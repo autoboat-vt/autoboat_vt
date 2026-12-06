@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 
 from autoboat_msgs.msg import ObjectDetectionResult
 
-LocalizationResultsMap: TypeAlias = dict[int, str, tuple[int, NDArray[np.float64]]] # {oid: (cid, str, pos)}
+LocalizationResultsMap: TypeAlias = dict[int, tuple[int, str, NDArray[np.float64]]] # {oid: (cid, class_name, pos)}
 
 @dataclass(slots=True, eq=False)
 class LocalizationNodeParameters:
