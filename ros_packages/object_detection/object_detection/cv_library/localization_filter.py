@@ -2,8 +2,9 @@ from collections.abc import Callable
 from itertools import combinations
 
 import numpy as np
+from threading import Lock
 
-from .cv_dataclasses import Frustum, LocalizationResultsMap
+from .cv_dataclasses import Frustum, LocalizationResultsMap, LocalizationFilterParameters
 
 # Location and positions should be in a east (x), north (y), up (maybe?) in meters. Origin would be the first position we get
 
@@ -26,20 +27,14 @@ class FilteredResult:
 class LocalizationFilter:
     def __init__(self, info_callback: Callable[[str]]) -> None:
         self.info_callback = info_callback
-        self.trust_threshold = 15
-        self.max_trust = 60
-        self.trust_hit = 2 # Increase trust by this amount when we see it
-        self.trust_miss = 1 # Lower trust by this amount when we should see it but don't
-        self.duplicate_threshold = 10 # if two objects are this distance in meters, merge their detections
-        self.mu_ewa = 0.5 # Exponential weighted average weight. Low mu means new results are valued more.
+        self.params = LocalizationFilterParameters()
         self.results: dict[int, FilteredResult] = {}
-        # Maybe add a lock, maybe with timeout?
 
     def filter_results(self, frustum: Frustum, frame_num: int, new_detections: LocalizationResultsMap) -> LocalizationResultsMap:
         """Filter results."""
         for oid, (cid, class_name, pos) in new_detections.items():
             if oid in self.results:
-                self.results[oid].current_result = (self.results[oid].current_result * self.mu_ewa + (1 - self.mu_ewa) * pos)
+                self.results[oid].current_result = (self.results[oid].current_result * self.params.mu_ewa + (1 - self.params.mu_ewa) * pos)
                 self.results[oid].last_frame = frame_num
             else:
                 self.results[oid] = FilteredResult()
@@ -58,7 +53,7 @@ class LocalizationFilter:
 
         for obj1, obj2 in combinations(self.results.values(), 2):
             if (obj1.cid == obj2.cid and obj1.oid not in tracks_to_delete and obj2.oid not in tracks_to_delete
-                and self._dist(obj1, obj2) <= self.duplicate_threshold):
+                and self._dist(obj1, obj2) <= self.params.duplicate_threshold):
                 tracks_to_delete[self._merge_tracks(obj1, obj2)] = True
         for oid in tracks_to_delete:
             del self.results[oid]
@@ -85,12 +80,12 @@ class LocalizationFilter:
         """
         for obj in self.results.values():
             if obj.last_frame == frame_num: # We see the object
-                obj.trust = max(self.max_trust, obj.trust + self.trust_hit)
-                if (obj.trust >= self.trust_threshold):
+                obj.trust = max(self.params.max_trust, obj.trust + self.params.trust_hit)
+                if (obj.trust >= self.params.trust_threshold):
                     obj.is_valid = True
             elif self._object_in_frustum(frustum, obj): # We don't see it but it should be seen
-                obj.trust = min(0, obj.trust - self.trust_miss)
-                if (obj.trust < self.trust_threshold):
+                obj.trust = min(0, obj.trust - self.params.trust_miss)
+                if (obj.trust < self.params.trust_threshold):
                     obj.is_valid = False
 
     def _object_in_frustum(self, frustum: dict, obj: FilteredResult) -> bool:
@@ -115,3 +110,12 @@ class LocalizationFilter:
     def _dist(self, obj1: FilteredResult, obj2: FilteredResult) -> float:
         # Calculate the distance between two objects
         return np.linalg.norm(obj1.current_result - obj2.current_result)
+
+    def update_parameters(self, new_params: dict[str, int | float]) -> None:
+        """Update parameters."""
+        self.params.trust_threshold = new_params.get("trust_threshold", self.params.trust_threshold)
+        self.params.trust_hit = new_params.get("trust_hit", self.params.trust_hit)
+        self.params.trust_miss = new_params.get("trust_miss", self.params.trust_miss)
+        self.params.max_trust = new_params.get("max_trust", self.params.max_trust)
+        self.params.duplicate_threshold = new_params.get("duplicate_threshold", self.params.duplicate_threshold)
+        self.params.mu_ewa = new_params.get("mu_ewa", self.params.mu_ewa)

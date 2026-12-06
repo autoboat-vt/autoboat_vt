@@ -4,21 +4,14 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import linear_sum_assignment
 
-from .cv_dataclasses import BBox, LocalizationResultsMap
+from .cv_dataclasses import BBox, LocalizationResultsMap, StereoParameters
 
 DUMMY_COST = 1e12 # dummy cost so it doesn't error for linear_sum_assignment when a row or column is all infinite
 
 class StereoMatcher:
     def __init__(self, info_callback: Callable[[str], None], cam_list: dict) -> None:
         self.info_callback = info_callback
-        self.weights = [1, 5, 1] # Weight for x_diff, y_diff, and h_diff. Larger is more punishing
-        self.buffer_x = 5 # How many pixels the right object can be right of the left object.
-                          # When an object is very far away, the object will be approximately
-                          # the same position in each frame. With the inconsistency from the inference,
-                          # this could make the right object right of the left object.
-        self.buffer_y = 20 # If the cameras are rectified, objects in the left and right should
-                           # always fall along the same horizontal line. A buffer is good to
-                           # account for inconsistency from inference.
+        self.params = StereoParameters()
         self.cam_list = cam_list
 
     def process_stereo(self, objs_left: list[BBox], objs_right: list[BBox],
@@ -47,19 +40,18 @@ class StereoMatcher:
         
         x_diff = left.c_x - right.c_x
 
-        if (x_diff < 0 - self.buffer_x):
+        if (x_diff < 0 - self.params.buffer_x):
             return DUMMY_COST
         
         x_diff = abs(x_diff)
         
         y_diff = abs(left.c_y - right.c_y)
-        if (y_diff > self.buffer_y):
+        if (y_diff > self.params.buffer_y):
             return DUMMY_COST
         
-        w_x, w_y, w_h = self.weights
         h_diff = abs(left.height - right.height)
         
-        return (w_x * x_diff) + (w_y * y_diff) + (w_h * h_diff)
+        return (self.params.w_x * x_diff) + (self.params.w_y * y_diff) + (self.params.w_h * h_diff)
 
     def _match_points(self, left: list[BBox], right: list[BBox]) -> tuple[NDArray[np.float64], list[int], list[int]]:
         cost_matrix = np.empty((len(left), len(right)))
@@ -79,3 +71,11 @@ class StereoMatcher:
         d_y = depth * np.sin(curr_pos.head) - right * np.cos(curr_pos.head)
         # maybe we need to calculate elevation? over 1 km the z-coordinate drops 0.1 meters
         return np.array([d_x + curr_pos.x, d_y + curr_pos.y, 0.2])
+
+    def update_parameters(self, new_params: dict[str, int | float]) -> None:
+        """Update parameters."""
+        self.params.w_x = new_params.get("w_x", self.params.w_x)
+        self.params.w_y = new_params.get("w_y", self.params.w_y)
+        self.params.w_h = new_params.get("w_h", self.params.w_h)
+        self.params.buffer_x = new_params.get("buffer_x", self.params.buffer_x)
+        self.params.buffer_y = new_params.get("buffer_y", self.params.buffer_y)

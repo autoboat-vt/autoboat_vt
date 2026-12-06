@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from .cv_dataclasses import BBox, LocalizationResultsMap
+from .cv_dataclasses import BBox, LocalizationResultsMap, TriangulationParameters
 
 
 @dataclass(slots=True, eq=False)
@@ -19,11 +19,10 @@ class Track:
 
 class ObjectTriangulator:
     def __init__(self, info_callback: Callable[[str], None], cam_list: dict) -> None:
-        self.cam_list = cam_list
         self.info_callback = info_callback
+        self.cam_list = cam_list
+        self.params = TriangulationParameters()
         self.obj_tracks: dict[int, Track] = {} # {oid: {A, b, bearings}}
-        self.max_tracks = 300
-        self.min_baseline = np.radians(5) # The boat must have moved at least 5 degrees to be able to triangulate
 
     def triangulate(self, obj_list: list[BBox], pos: dict[str, float]) -> LocalizationResultsMap:
         """Add detection results to triangulation matrices and triangulate if possible."""
@@ -42,10 +41,10 @@ class ObjectTriangulator:
                 self.obj_tracks[oid].b = np.vstack((self.obj_tracks[oid].b, b_new))
                 self.obj_tracks[oid].bearings.append(bearing)
                 num_tracks = len(self.obj_tracks[oid].a) # length of A, b, and bearing should all be the same
-                if (num_tracks >= self.max_tracks):
-                    self.obj_tracks[oid].a = self.obj_tracks[oid].a[num_tracks - self.max_tracks:]
-                    self.obj_tracks[oid].b = self.obj_tracks[oid].b[num_tracks - self.max_tracks:]
-                    self.obj_tracks[oid].bearings = self.obj_tracks[oid].bearings[num_tracks - self.max_tracks:]
+                if (num_tracks >= self.params.max_tracks):
+                    self.obj_tracks[oid].a = self.obj_tracks[oid].a[num_tracks - self.params.max_tracks:]
+                    self.obj_tracks[oid].b = self.obj_tracks[oid].b[num_tracks - self.params.max_tracks:]
+                    self.obj_tracks[oid].bearings = self.obj_tracks[oid].bearings[num_tracks - self.params.max_tracks:]
             else:
                 self.obj_tracks[oid] = Track(
                     cid=bbox.class_id,
@@ -66,6 +65,18 @@ class ObjectTriangulator:
             for j in range(len(self.obj_tracks[oid].bearings)-1, i, -1):
                 diff = abs(self.obj_tracks[oid].bearings[i] - self.obj_tracks[oid].bearings[j])
                 ang_diff = min(diff, np.pi - diff)
-                if (ang_diff >= self.min_baseline):
+                if (ang_diff >= self.params.min_baseline):
                     return True
         return False
+
+    def delete_track(self, oid: int) -> bool:
+        """Delete a track. Useful when the localization filter says we aren't tracking it anymore."""
+        if (oid in self.obj_tracks):
+            del self.obj_tracks[oid]
+            return True
+        return False
+    
+    def update_parameters(self, new_params: dict[str, int | float]) -> None:
+        """Update parameters."""
+        self.params.max_tracks = new_params.get("max_tracks", self.params.max_tracks)
+        self.params.min_baseline = new_params.get("min_baseline", self.params.min_baseline)

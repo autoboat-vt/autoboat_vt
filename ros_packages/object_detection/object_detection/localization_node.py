@@ -15,7 +15,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Bool, Float32, String
 
-from autoboat_msgs.msg import LocalizationResults, LocalizedObject, ObjectDetectionResultsList
+from autoboat_msgs.msg import LocalizationResults, LocalizedObject, ObjectDetectionResultsList, LocalizationNodeParameters
 
 from .cv_library.cv_dataclasses import BBox, Frustum, LocalizationResultsMap, Pose
 from .cv_library.localization_filter import LocalizationFilter
@@ -33,16 +33,7 @@ CAMERA_CONFIG = f"{PATH_TO_PKG_DIR}/object_detection/object_detection/config/cam
 class LocalizationNode(Node):
     def __init__(self) -> None:
         super().__init__('localization_node')
-        self.parameters = {
-            "buffer_window_size": None, # The number of frames to keep in the buffer for triangulation.
-                                        # Should be large enough to have multiple observations of the same object,
-                                        # but small enough to not cause too much delay in publishing results.
-            "iou_threshold": None, # If two detections are less than this distance apart, they are considered the same
-                                   # object and the older one is deleted.
-                                   # This is to prevent duplicate detections in triangulation.
-            "update_rate": None, # How often to publish triangulation results in seconds. We only publish the most recent
-                                 # detection for each object, so we don't need to publish every frame.
-        }
+        self.params = LocalizationNodeParameters()
         self._read_default_parameters()
         self.cam_list = self._read_camera_config()
 
@@ -74,18 +65,14 @@ class LocalizationNode(Node):
 
         self.triangulator = ObjectTriangulator(self.get_logger().info, self.cam_list)
         self.stereo_matcher = StereoMatcher(self.get_logger().info, self.cam_list)
-        self.stereo_weight = 0.5 # Weight between stereo and triangulation results. 0.5 = even weight.
-                                 # < 0.5 means triangulation is more important
         self.localization_filter = LocalizationFilter(self.get_logger().info)
 
     def _read_default_parameters(self) -> None:
         try:
             parameters = JsoncParser.parse_file(PATH_TO_PARAMETERS_FILE)
-            for key in parameters:
-                if key in self.parameters:
-                    self.parameters[key] = parameters[key]["default"]
         except Exception as e:
             self.get_logger().error(f"Error reading parameters file: {e}")
+        self._update_parameters(parameters)
 
     def _read_camera_config(self) -> dict:
         with open(CAMERA_CONFIG, 'r') as file:
@@ -118,10 +105,7 @@ class LocalizationNode(Node):
 
     def _localization_parameters_callback(self, msg: String) -> None:
         new_parameters_json = json.loads(msg.data)
-        if "buffer_window_size" in new_parameters_json:
-            self._update_buffer_window(new_parameters_json["buffer_window_size"])
-        if "iou_threshold" in new_parameters_json:
-            self._update_iou_threshold(new_parameters_json["iou_threshold"])
+        self._update_parameters(new_parameters_json)
 
     def _object_detection_callback(self, msg: ObjectDetectionResultsList) -> None:
         if not self.valid_origin_position or not self.valid_heading:
@@ -149,7 +133,7 @@ class LocalizationNode(Node):
         # Merge triangulation into stereo. Take weighted average
         for oid, (cid, class_name, pos) in triangulation_results.items():
             if oid in stereo_results:
-                new_pos = stereo_results[oid][2] * self.stereo_weight + pos * (1 - self.stereo_weight)
+                new_pos = stereo_results[oid][2] * self.params.stereo_weight + pos * (1 - self.params.stereo_weight)
                 stereo_results[oid] = (cid, class_name, new_pos)
             else:
                 stereo_results[oid] = (cid, class_name, pos)
@@ -219,6 +203,13 @@ class LocalizationNode(Node):
             bln = bln,
             trf = trf
         )
+
+    def _update_parameters(self, new_params: dict[string, int]) -> None:
+        # Maybe implement a param lock so they don't change mid-calculation
+        self.params.stereo_weight = new_params.get("stereo_weight", self.params.stereo_weight)
+        self.triangulator.update_parameters(new_params)
+        self.stereo_matcher.update_parameters(new_params)
+        self.localization_filter.update_parameters(new_params)
 
     def _update_buffer_window(self, new_buffer_window: int) -> None:
         self.triangulator.buffer_window = new_buffer_window
