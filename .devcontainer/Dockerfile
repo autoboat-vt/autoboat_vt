@@ -30,6 +30,7 @@ RUN groupadd --gid $USER_GID $USERNAME \
     usbutils \
     udev \
     nano \
+    git \
     git-lfs \
     lsof \
     unzip \
