@@ -151,6 +151,7 @@ class TelemetryNode(Node):
         self.autopilot_parameters_publisher = self.create_publisher(String, "/autopilot_parameters", 10)
         self.sensors_parameters_publisher = self.create_publisher(String, "/sensors_parameters", 10)
         self.waypoints_list_publisher = self.create_publisher(WaypointList, "/waypoints_list", 10)
+        self.waypoints_is_empty_publisher = self.create_publisher(Bool, "/waypoints_is_empty", 10)
 
         self.create_subscription(Float32, "/desired_heading", self.desired_heading_callback, 10)
 
@@ -544,12 +545,18 @@ class TelemetryNode(Node):
     def update_waypoints_from_telemetry(self) -> None:
         """Updates the boat's current waypoints from the telemetry server and publishes them over ROS."""
 
+        route = f"waypoints/is_empty/{self.instance_id}"
+        for is_empty, status in self.get_raw_response_from_telemetry_server(route, self.waypoints_session):
+            if status == TelemetryStatus.SUCCESS and isinstance(is_empty, int):
+                self.waypoints_is_empty_publisher.publish(Bool(data=bool(is_empty)))
+                self.current_waypoints = [] if is_empty else self.current_waypoints
+
+                break
+
         route = f"waypoints/get_new/{self.instance_id}"
         for new_waypoints, status in self.get_raw_response_from_telemetry_server(route, self.waypoints_session):
             if status == TelemetryStatus.SUCCESS and isinstance(new_waypoints, list):
                 self.current_waypoints = new_waypoints
-
-                # update the ROS2 topic so that the autopilot actually knows what the new waypoints are
                 waypoints_nav_sat_fix_list = [
                     NavSatFix(latitude=float(waypoint[0]), longitude=float(waypoint[1])) for waypoint in self.current_waypoints
                 ]
