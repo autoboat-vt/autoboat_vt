@@ -15,7 +15,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Bool, Float32, String
 
-from autoboat_msgs.msg import LocalizationResults, LocalizedObject, ObjectDetectionResultsList, LocalizationNodeParameters
+from autoboat_msgs.msg import LocalizationNodeParameters, LocalizationResults, LocalizedObject, ObjectDetectionResultsList
 
 from .cv_library.cv_dataclasses import BBox, Frustum, LocalizationResultsMap, Pose
 from .cv_library.localization_filter import LocalizationFilter
@@ -204,7 +204,7 @@ class LocalizationNode(Node):
             trf = trf
         )
 
-    def _update_parameters(self, new_params: dict[string, int]) -> None:
+    def _update_parameters(self, new_params: dict[str, int]) -> None:
         # Maybe implement a param lock so they don't change mid-calculation
         self.params.stereo_weight = new_params.get("stereo_weight", self.params.stereo_weight)
         self.triangulator.update_parameters(new_params)

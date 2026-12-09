@@ -4,7 +4,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import linear_sum_assignment
 
-from .cv_dataclasses import BBox, LocalizationResultsMap, StereoParameters, Pose
+from .cv_dataclasses import BBox, LocalizationResultsMap, Pose, StereoParameters
 
 DUMMY_COST = 1e12 # dummy cost so it doesn't error for linear_sum_assignment when a row or column is all infinite
 

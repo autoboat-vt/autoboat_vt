@@ -2,9 +2,8 @@ from collections.abc import Callable
 from itertools import combinations
 
 import numpy as np
-from threading import Lock
 
-from .cv_dataclasses import Frustum, LocalizationResultsMap, LocalizationFilterParameters
+from .cv_dataclasses import Frustum, LocalizationFilterParameters, LocalizationResultsMap
 
 # Location and positions should be in a east (x), north (y), up (maybe?) in meters. Origin would be the first position we get
 
@@ -27,6 +26,7 @@ class FilteredResult:
 class LocalizationFilter:
     def __init__(self, info_callback: Callable[[str], None], delete_track_callback: Callable[[int], None]) -> None:
         self.info_callback = info_callback
+        self.delete_track_callback = delete_track_callback
         self.params = LocalizationFilterParameters()
         self.results: dict[int, FilteredResult] = {}
 
@@ -34,7 +34,8 @@ class LocalizationFilter:
         """Filter results."""
         for oid, (cid, class_name, pos) in new_detections.items():
             if oid in self.results:
-                self.results[oid].current_result = (self.results[oid].current_result * self.params.mu_ewa + (1 - self.params.mu_ewa) * pos)
+                self.results[oid].current_result = (self.results[oid].current_result * self.params.mu_ewa +
+                                                    (1 - self.params.mu_ewa) * pos)
                 self.results[oid].last_frame = frame_num
             else:
                 self.results[oid] = FilteredResult()

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from .cv_dataclasses import BBox, LocalizationResultsMap, TriangulationParameters, Pose
+from .cv_dataclasses import BBox, LocalizationResultsMap, Pose, TriangulationParameters
 
 
 @dataclass(slots=True, eq=False)
