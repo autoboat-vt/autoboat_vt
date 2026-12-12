@@ -62,6 +62,7 @@ class SailboatAutopilotNode(Node):
 
         self.create_subscription(String, "/autopilot_parameters", self.autopilot_parameters_callback, 10)
         self.create_subscription(WaypointList, "/waypoints_list", self.waypoints_list_callback, 10)
+        self.create_subscription(Bool, "/waypoints_is_empty", self.is_waypoints_list_empty_callback, 10)
         self.create_subscription(NavSatFix, "/position", self.position_callback, qos_profile_sensor_data)
         self.create_subscription(Twist, "/velocity", self.velocity_callback, qos_profile_sensor_data)
         self.create_subscription(Float32, "/heading", self.heading_callback, qos_profile_sensor_data)
@@ -251,6 +252,24 @@ class SailboatAutopilotNode(Node):
             waypoint_positions.append(Position(longitude=waypoint.longitude, latitude=waypoint.latitude))
 
         self.sailboat_autopilot.update_waypoints_list(waypoint_positions)
+
+    def is_waypoints_list_empty_callback(self, is_empty: Bool) -> None:
+        """
+        Callback function that is called whenever there is a new message on the `/waypoints_is_empty` topic.
+        This topic is published by the telemetry node and indicates whether or not the waypoints list is empty.
+
+        This is needed since an empty waypoints list being published to the autopilot doesn't actually mean that
+        no waypoints exist on the telemetry server, it just means that the telemetry server doesn't have any waypoints
+        to send to the autopilot at the moment.
+
+        Parameters
+        ----------
+        is_empty
+            A ROS2 message that contains a boolean indicating whether or not the waypoints list is empty.
+        """
+
+        if is_empty.data:
+            self.sailboat_autopilot.reset()
 
     def position_callback(self, position: NavSatFix) -> None:
         """A callback function to get the current position of the boat."""
