@@ -1,9 +1,23 @@
+"""
+Information and config values for the camera connected to the boat.
+
+Call get_camera_config() to get the correct camera config. Do not create a new instance.
+Only import CameraConfig or CameraIntrinsics for type checking.
+
+To change the resolution, change the SIZE field defined at the top of this file.
+
+Currently we use the Zed 2i stereo camera.
+
+Datasheet can be found at https://cdn.sanity.io/files/s18ewfw4/staging/f6eb2a45caad4faa16149f747b765864a337ae91.pdf/ZED-2i-Datasheet.pdf
+We have the 2.1 mm focal length and polarizing filter, sku ZED-221120
+"""
+
 from dataclasses import dataclass, fields
 
 import numpy as np
 
-# SIZE = 1080
-SIZE = 720
+SIZE = 1080
+# SIZE = 720
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CameraIntrinsics:
@@ -32,6 +46,7 @@ class CameraIntrinsics:
             if isinstance(val, np.ndarray):
                 val.flags.writeable = False
 
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CameraConfig:
     v4l2_format: str = "YUYV" # The v4l2 format can be found using the command:
@@ -54,11 +69,16 @@ class CameraConfig:
             if (val is None):
                 raise ValueError(f"{field.name} in CameraConfig should not be None")
 
+    @property
+    def frame_width(self) -> int:
+        """Convert side-by-side width to individual frame width."""
+        return self.width // 2
 
-INTRINSICS_1080 = CameraIntrinsics(
-    fx=1047.741943359375,
-    cx=982.644287109375,
-    cy=534.4578857421875,
+
+ZED_2i_INTRINSICS_1080 = CameraIntrinsics(
+    fx=1061.0330810546875,
+    cx=991.9850463867188,
+    cy=533.777587890625,
     K_L=np.array([[1061.0330810546875, 0.0, 991.9850463867188],
                   [0.0, 1061.8021240234375, 533.777587890625],
                   [0.0, 0.0, 1.0]], dtype=np.float64),
@@ -85,7 +105,7 @@ INTRINSICS_1080 = CameraIntrinsics(
                   [0.0, 0.0, 1.0, 0.0]], dtype=np.float64)
 )
 
-INTRINSICS_720 = CameraIntrinsics(
+ZED_2i_INTRINSICS_720 = CameraIntrinsics(
     fx=523.6921789473652,
     cx=641.3150329589844,
     cy=354.9832954406738,
@@ -115,24 +135,24 @@ INTRINSICS_720 = CameraIntrinsics(
                   [0.0, 0.0, 1.0, 0.0]], dtype=np.float64)
 )
 
-CONFIG_1080 = CameraConfig(
+ZED_2i_CONFIG_1080 = CameraConfig(
     width=3840,
     height=1080,
-    intrinsics=INTRINSICS_1080
+    intrinsics=ZED_2i_INTRINSICS_1080
 )
 
-CONFIG_720 = CameraConfig(
+ZED_2i_CONFIG_720 = CameraConfig(
     width=2560,
     height=720,
-    intrinsics=INTRINSICS_720
+    intrinsics=ZED_2i_INTRINSICS_720
 )
 
 def get_camera_config() -> CameraConfig:
     """Return the camera configuration based on the size class selected at the top of this file."""
     match (SIZE):
         case 1080:
-            return CONFIG_1080
+            return ZED_2i_CONFIG_1080
         case 720:
-            return CONFIG_720
+            return ZED_2i_CONFIG_720
         case _:
             raise ValueError("Expected a valid size for camera config")

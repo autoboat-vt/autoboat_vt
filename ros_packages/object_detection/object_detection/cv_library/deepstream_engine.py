@@ -9,13 +9,11 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable
-from math import pi
 from threading import Lock
 
 import cv2
 import numpy as np
 import pyds
-import yaml
 from cuda.bindings import runtime as cuda_runtime
 from gi.repository import GLib, Gst
 
@@ -27,7 +25,6 @@ os.environ["USE_NEW_NVSTREAMMUX"] = "yes"
 IS_DEV_CONTAINER = re.search("/home/ws", os.getcwd()) is not None
 
 SHOULD_DISPLAY = True
-# NUM_IMAGES_TO_SAVE = 10000
 
 # These are constants. Don't change these. Needed for a workaround with DeepStream 7.1 and JetPack 6.2
 COMPUTE_HW = 1
@@ -40,7 +37,6 @@ YOLO_CONFIG = {
     11: f"{PATH_TO_PKG_DIR}/object_detection/object_detection/config/yolo11_config.yaml",
     26: f"{PATH_TO_PKG_DIR}/object_detection/object_detection/config/yolo26_config.yaml"
 }
-CAMERA_CONFIG = f"{PATH_TO_PKG_DIR}/object_detection/object_detection/config/camera_config.yaml"
 INFERENCE = True
 if "INFERENCE" in os.environ and os.environ["INFERENCE"] == "false":
     INFERENCE = False
@@ -80,12 +76,9 @@ class DeepStreamEngine:
         self.error_callback = error_callback
         self.close_callback = close_callback
 
-        self.cam_list = self._read_camera_config()
-        self.cam_info = get_camera_config()
+        self.cam_config = get_camera_config()
         if CAMERA:
-            self.cam_list[0]["device"] = self._find_camera()
-
-        self.camera_focal_px = self.cam_list[0]["focal_px"]
+            self.cam_device = self._find_camera()
 
         # DeepStream Initialization
         Gst.init(None)
@@ -120,8 +113,8 @@ class DeepStreamEngine:
         # v4l2-ctl --device /dev/video0 --list-formats-ext
         if CAMERA:
             source0 = Gst.ElementFactory.make("v4l2src", "usb-cam-0")
-            source0.set_property('device', self.cam_list[0]["device"])
-            self.info_callback(f"Opening camera device {self.cam_list[0]['name']} on {self.cam_list[0]['device']}")
+            source0.set_property('device', self.cam_device)
+            self.info_callback(f"Opening camera device {self.cam_config.name} on {self.cam_device}")
         else:
             source0 = Gst.ElementFactory.make("videotestsrc", "usb-cam-0")
             source0.set_property('pattern', 18)
@@ -138,12 +131,13 @@ class DeepStreamEngine:
 
         caps_source0 = Gst.ElementFactory.make('capsfilter', 'source0-caps')
         caps_source0.set_property('caps', Gst.Caps.from_string(f'video/x-raw,'
-                                                               f'width={self.cam_list[0]["width"]},'
-                                                               f'height={self.cam_list[0]["height"]},'
-                                                               f'format={self.cam_list[0]["gst_format"]},'
-                                                               f'framerate={self.cam_list[0]["framerate_n"]}/'
-                                                               f'{self.cam_list[0]["framerate_d"]}'
+                                                               f'width={self.cam_config.width},'
+                                                               f'height={self.cam_config.height},'
+                                                               f'format={self.cam_config.gst_format},'
+                                                               f'framerate={self.cam_config.framerate_n}/'
+                                                               f'{self.cam_config.framerate_d}'
                                                                ))
+        self.info_callback(f"Resolution set to {self.cam_config.width}x{self.cam_config.height}")
 
         # This is a workaround.
         # Issue with deepstream7.1 and jetpack6.2 requires compute-hw to be 1 instead of 0.
@@ -163,8 +157,8 @@ class DeepStreamEngine:
             "caps",
             Gst.Caps.from_string(
                 f"video/x-raw(memory:NVMM), format=NV12,"
-                f"width={self.cam_list[0]['width']},"
-                f"height={self.cam_list[0]['height']}"
+                f"width={self.cam_config.width},"
+                f"height={self.cam_config.height}"
             )
         )
 
@@ -173,30 +167,30 @@ class DeepStreamEngine:
         nvvidconv_left = Gst.ElementFactory.make('nvvideoconvert', 'nvconverter-left')
         nvvidconv_left.set_property('nvbuf-memory-type', MEMORY_TYPE)
         nvvidconv_left.set_property('compute-hw', COMPUTE_HW)
-        nvvidconv_left.set_property('src-crop', f"0:0:{self.cam_list[0]['width'] // 2}:{self.cam_list[0]['height']}")
+        nvvidconv_left.set_property('src-crop', f"0:0:{self.cam_config.frame_width}:{self.cam_config.height}")
 
         caps_nvvidconv_left = Gst.ElementFactory.make("capsfilter", "nvmm-caps-left")
         caps_nvvidconv_left.set_property(
             "caps",
             Gst.Caps.from_string(
                 f"video/x-raw(memory:NVMM), format=NV12,"
-                f"width={self.cam_list[0]['width'] // 2},"
-                f"height={self.cam_list[0]['height']}"
+                f"width={self.cam_config.frame_width},"
+                f"height={self.cam_config.height}"
             )
         )
 
         nvvidconv_right = Gst.ElementFactory.make('nvvideoconvert', 'nvconverter-right')
         nvvidconv_right.set_property('nvbuf-memory-type', MEMORY_TYPE)
         nvvidconv_right.set_property('compute-hw', COMPUTE_HW)
-        nvvidconv_right.set_property('src-crop', f"{self.cam_list[0]['width'] // 2}:0:"
-                                                 f"{self.cam_list[0]['width'] // 2}:{self.cam_list[0]['height']}")
+        nvvidconv_right.set_property('src-crop', f"{self.cam_config.frame_width}:0:"
+                                                 f"{self.cam_config.frame_width}:{self.cam_config.height}")
         caps_nvvidconv_right = Gst.ElementFactory.make("capsfilter", "nvmm-caps-right")
         caps_nvvidconv_right.set_property(
             "caps",
             Gst.Caps.from_string(
                 f"video/x-raw(memory:NVMM), format=NV12,"
-                f"width={self.cam_list[0]['width'] // 2},"
-                f"height={self.cam_list[0]['height']}"
+                f"width={self.cam_config.frame_width},"
+                f"height={self.cam_config.height}"
             )
         )
 
@@ -416,8 +410,6 @@ class DeepStreamEngine:
                 obj_results["object_id"] = obj_meta.object_id
                 obj_results["class_id"] = obj_meta.class_id
                 obj_results["obj_label"] = obj_meta.obj_label
-                obj_results["angle_to_object"] = np.arctan((mid_x - self.cam_list[0]["width"] / 4)
-                                                           / self.cam_list[0]["focal_px"]) * 180 / pi
 
                 points_to_rectify[frame_meta.source_id].append([mid_x, mid_y])
                 msg["detection_results"][frame_meta.source_id].append(obj_results)
@@ -512,21 +504,17 @@ class DeepStreamEngine:
         rectified_points = [[], []]
         if (len(pts_l) != 0):
             in_l = np.ascontiguousarray(pts_l, dtype=np.float64).reshape(-1, 1, 2)
-            rect_l = cv2.undistortPoints(in_l, self.cam_info.intrinsics.K_L, self.cam_info.intrinsics.D_L,
-                                         R=self.cam_info.intrinsics.R_L, P=self.cam_info.intrinsics.P_L)
+            rect_l = cv2.undistortPoints(in_l, self.cam_config.intrinsics.K_L, self.cam_config.intrinsics.D_L,
+                                         R=self.cam_config.intrinsics.R_L, P=self.cam_config.intrinsics.P_L)
             rectified_points[0] = rect_l.reshape(-1, 2).tolist()
         if (len(pts_r) != 0):
             in_r = np.ascontiguousarray(pts_r, dtype=np.float64).reshape(-1, 1, 2)
-            rect_r = cv2.undistortPoints(in_r, self.cam_info.intrinsics.K_R, self.cam_info.intrinsics.D_R,
-                                            R=self.cam_info.intrinsics.R_R, P=self.cam_info.intrinsics.P_R)
+            rect_r = cv2.undistortPoints(in_r, self.cam_config.intrinsics.K_R, self.cam_config.intrinsics.D_R,
+                                            R=self.cam_config.intrinsics.R_R, P=self.cam_config.intrinsics.P_R)
             rectified_points[1] = rect_r.reshape(-1, 2).tolist()
         return rectified_points
 
-    def _read_camera_config(self) -> dict:
-        with open(CAMERA_CONFIG, 'r') as file:
-            return yaml.safe_load(file)
-
-    def _find_camera(self, cam_id: int = 0) -> str:
+    def _find_camera(self) -> str:
         """
         This is just a way to figure out which /dev/video* is the camera<br>
         The camera outputs on 3 devices<br>
@@ -539,8 +527,8 @@ class DeepStreamEngine:
             str: The /dev/video* device path.
         """
 
-        cam_format = self.cam_list[cam_id]["v4l2_format"]
-        cam_name = self.cam_list[cam_id]["name"]
+        cam_format = self.cam_config.v4l2_format
+        cam_name = self.cam_config.name
         ls = shutil.which("ls")
         cat = shutil.which("cat")
         v4l2_ctl = shutil.which("v4l2-ctl")

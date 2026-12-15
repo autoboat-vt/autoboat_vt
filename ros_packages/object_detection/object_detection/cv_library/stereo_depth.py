@@ -4,15 +4,17 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import linear_sum_assignment
 
+from object_detection.config.camera_config import CameraConfig
+
 from .cv_dataclasses import BBox, LocalizationResultsMap, Pose, StereoParameters
 
 DUMMY_COST = 1e12 # dummy cost so it doesn't error for linear_sum_assignment when a row or column is all infinite
 
 class StereoMatcher:
-    def __init__(self, info_callback: Callable[[str], None], cam_list: dict) -> None:
+    def __init__(self, info_callback: Callable[[str], None], cam_config: CameraConfig) -> None:
         self.info_callback = info_callback
         self.params = StereoParameters()
-        self.cam_list = cam_list
+        self.cam_config = cam_config
 
     def process_stereo(self, objs_left: list[BBox], objs_right: list[BBox],
                        curr_pos: Pose) -> LocalizationResultsMap:
@@ -65,8 +67,8 @@ class StereoMatcher:
         return (cost_matrix, row_ind, col_ind)
     
     def _calc_pos(self, left_obj: BBox, right_obj: BBox, curr_pos: Pose) -> NDArray[np.float64]:
-        depth = (self.cam_list[0]['focal_px'] * self.cam_list[0]['baseline']) / (left_obj.c_x - right_obj.c_x)
-        right = (left_obj.c_x - self.cam_list[0]["c_x"]) * depth / self.cam_list[0]["focal_px"]
+        depth = (self.cam_config.intrinsics.fx * self.cam_config.baseline) / (left_obj.c_x - right_obj.c_x)
+        right = (left_obj.c_x - self.cam_config.intrinsics.cx) * depth / self.cam_config.intrinsics.fx
         d_x = depth * np.cos(curr_pos.head) + right * np.sin(curr_pos.head)
         d_y = depth * np.sin(curr_pos.head) - right * np.cos(curr_pos.head)
         # maybe we need to calculate elevation? over 1 km the z-coordinate drops 0.1 meters

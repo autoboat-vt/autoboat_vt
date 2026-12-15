@@ -95,6 +95,7 @@ class BuoyDetectionNode(Node):
         msg.model_name = detection_results["model_name"]
         msg.yolo_version = detection_results["yolo_version"]
         msg.threshold = detection_results["threshold"]
+        msg.frame_num = detection_results["frame_num"]
         msg.detection_results = []
         for frame_detections in detection_results["detection_results"]:
             frame_results = ObjectDetectionFrameResults()
@@ -110,7 +111,6 @@ class BuoyDetectionNode(Node):
                 detection_msg.object_id = detection["object_id"]
                 detection_msg.class_id = detection["class_id"]
                 detection_msg.obj_label = detection["obj_label"]
-                detection_msg.angle_to_object = detection["angle_to_object"]
                 frame_results.detection_results.append(detection_msg)
             msg.detection_results.append(frame_results)
         self.object_detection_results_publisher.publish(msg)

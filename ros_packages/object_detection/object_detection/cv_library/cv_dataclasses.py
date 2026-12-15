@@ -7,7 +7,7 @@ from typing import TypeAlias
 import numpy as np
 from numpy.typing import NDArray
 
-from autoboat_msgs.msg import ObjectDetectionResult
+from autoboat_msgs.msg import ObjectDetectionResult, ObjectDetectionResultsList
 
 LocalizationResultsMap: TypeAlias = dict[int, tuple[int, str, NDArray[np.float64]]] # {oid: (cid, class_name, pos)}
 
@@ -80,6 +80,16 @@ class BBox:
         )
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class StereoDetections:
+    left_bboxes: list[BBox]
+    right_bboxes: list[BBox]
+
+    @classmethod
+    def from_ros(cls, msg: ObjectDetectionResultsList) -> StereoDetections:
+        """Return an instance of StereoDetections from the given ros message."""
+        pass
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class Frustum:
     """
     This represents the viewing frustum of the camera.
@@ -108,3 +118,11 @@ class Pose:
     y: float = 0
     z: float = 0
     head: float = 0 # Heading is radians counterclockwise of true east
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class OriginPose:
+    """Stores the starting latitude, longitude, and altitude of the boat."""
+
+    latitude: float
+    longitude: float
+    altitude: float

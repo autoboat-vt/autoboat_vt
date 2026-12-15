@@ -6,17 +6,13 @@ import gi
 gi.require_version('Gst', '1.0')
 import json
 import re
-import shutil
-import subprocess
 import time
 from collections.abc import Callable
-from math import pi
 from threading import Lock
 
 import cv2
 import numpy as np
 import pyds
-import yaml
 from cuda.bindings import runtime as cuda_runtime
 from gi.repository import GLib, Gst
 
@@ -45,7 +41,6 @@ YOLO_CONFIG = {
     11: f"{PATH_TO_PKG_DIR}/object_detection/object_detection/config/yolo11_config.yaml",
     26: f"{PATH_TO_PKG_DIR}/object_detection/object_detection/config/yolo26_config.yaml"
 }
-CAMERA_CONFIG = f"{PATH_TO_PKG_DIR}/object_detection/object_detection/config/camera_config.yaml"
 INFERENCE = True
 if "INFERENCE" in os.environ and os.environ["INFERENCE"] == "false":
     INFERENCE = False
@@ -83,11 +78,8 @@ class DeepStreamEngine:
         self.error_callback = error_callback
         self.close_callback = close_callback
 
-        self.cam_list = self._read_camera_config()
-        self.cam_info = get_camera_config()
+        self.cam_config = get_camera_config()
         self.frame_logs = self._read_frame_logs()
-
-        self.camera_focal_px = self.cam_list[0]["focal_px"]
 
         # DeepStream Initialization
         Gst.init(None)
@@ -136,8 +128,8 @@ class DeepStreamEngine:
             "caps",
             Gst.Caps.from_string(
                 f"video/x-raw(memory:NVMM), format=NV12,"
-                f"width={self.cam_list[0]['width']},"
-                f"height={self.cam_list[0]['height']}"
+                f"width={self.cam_config.width},"
+                f"height={self.cam_config.height}"
             )
         )
 
@@ -146,30 +138,30 @@ class DeepStreamEngine:
         nvvidconv_left = Gst.ElementFactory.make('nvvideoconvert', 'nvconverter-left')
         nvvidconv_left.set_property('nvbuf-memory-type', MEMORY_TYPE)
         nvvidconv_left.set_property('compute-hw', COMPUTE_HW)
-        nvvidconv_left.set_property('src-crop', f"0:0:{self.cam_list[0]['width'] // 2}:{self.cam_list[0]['height']}")
+        nvvidconv_left.set_property('src-crop', f"0:0:{self.cam_config.frame_width}:{self.cam_config.height}")
 
         caps_nvvidconv_left = Gst.ElementFactory.make("capsfilter", "nvmm-caps-left")
         caps_nvvidconv_left.set_property(
             "caps",
             Gst.Caps.from_string(
                 f"video/x-raw(memory:NVMM), format=NV12,"
-                f"width={self.cam_list[0]['width'] // 2},"
-                f"height={self.cam_list[0]['height']}"
+                f"width={self.cam_config.frame_width},"
+                f"height={self.cam_config.height}"
             )
         )
 
         nvvidconv_right = Gst.ElementFactory.make('nvvideoconvert', 'nvconverter-right')
         nvvidconv_right.set_property('nvbuf-memory-type', MEMORY_TYPE)
         nvvidconv_right.set_property('compute-hw', COMPUTE_HW)
-        nvvidconv_right.set_property('src-crop', f"{self.cam_list[0]['width'] // 2}:0:"
-                                                 f"{self.cam_list[0]['width'] // 2}:{self.cam_list[0]['height']}")
+        nvvidconv_right.set_property('src-crop', f"{self.cam_config.frame_width}:0:"
+                                                 f"{self.cam_config.frame_width}:{self.cam_config.height}")
         caps_nvvidconv_right = Gst.ElementFactory.make("capsfilter", "nvmm-caps-right")
         caps_nvvidconv_right.set_property(
             "caps",
             Gst.Caps.from_string(
                 f"video/x-raw(memory:NVMM), format=NV12,"
-                f"width={self.cam_list[0]['width'] // 2},"
-                f"height={self.cam_list[0]['height']}"
+                f"width={self.cam_config.frame_width},"
+                f"height={self.cam_config.height}"
             )
         )
 
@@ -371,15 +363,13 @@ class DeepStreamEngine:
                 obj_results["tracker_confidence"] = obj_meta.tracker_confidence
                 mid_x = obj_meta.tracker_bbox_info.org_bbox_coords.left + (obj_meta.tracker_bbox_info.org_bbox_coords.width / 2)
                 mid_y = obj_meta.tracker_bbox_info.org_bbox_coords.top + (obj_meta.tracker_bbox_info.org_bbox_coords.height / 2)
-                # obj_results["x_position"] = mid_x
-                # obj_results["y_position"] = mid_y
+                obj_results["x_position"] = mid_x
+                obj_results["y_position"] = mid_y
                 obj_results["width"] = obj_meta.tracker_bbox_info.org_bbox_coords.width
                 obj_results["height"] = obj_meta.tracker_bbox_info.org_bbox_coords.height
                 obj_results["object_id"] = obj_meta.object_id
                 obj_results["class_id"] = obj_meta.class_id
                 obj_results["obj_label"] = obj_meta.obj_label
-                obj_results["angle_to_object"] = np.arctan((mid_x - self.cam_list[0]["width"] / 4)
-                                                           / self.cam_list[0]["focal_px"]) * 180 / pi
 
                 points_to_rectify[frame_meta.source_id].append([mid_x, mid_y])
                 msg["detection_results"][frame_meta.source_id].append(obj_results)
@@ -476,63 +466,19 @@ class DeepStreamEngine:
         rectified_points = [[], []]
         if (len(pts_l) != 0):
             in_l = np.ascontiguousarray(pts_l, dtype=np.float64).reshape(-1, 1, 2)
-            rect_l = cv2.undistortPoints(in_l, self.cam_info.intrinsics.K_L, self.cam_info.intrinsics.D_L,
-                                         R=self.cam_info.intrinsics.R_L, P=self.cam_info.intrinsics.P_L)
+            rect_l = cv2.undistortPoints(in_l, self.cam_config.intrinsics.K_L, self.cam_config.intrinsics.D_L,
+                                         R=self.cam_config.intrinsics.R_L, P=self.cam_config.intrinsics.P_L)
             rectified_points[0] = rect_l.reshape(-1, 2).tolist()
         if (len(pts_r) != 0):
             in_r = np.ascontiguousarray(pts_r, dtype=np.float64).reshape(-1, 1, 2)
-            rect_r = cv2.undistortPoints(in_r, self.cam_info.intrinsics.K_R, self.cam_info.intrinsics.D_R,
-                                            R=self.cam_info.intrinsics.R_R, P=self.cam_info.intrinsics.P_R)
+            rect_r = cv2.undistortPoints(in_r, self.cam_config.intrinsics.K_R, self.cam_config.intrinsics.D_R,
+                                            R=self.cam_config.intrinsics.R_R, P=self.cam_config.intrinsics.P_R)
             rectified_points[1] = rect_r.reshape(-1, 2).tolist()
         return rectified_points
-
-    def _read_camera_config(self) -> dict:
-        with open(CAMERA_CONFIG, 'r') as file:
-            return yaml.safe_load(file)
 
     def _read_frame_logs(self) -> list[dict[str, float | dict[str, float]]]:
         with open(f"/home/ws/frame_logs/run{RUN_NUM}/frame_logs.jsonl", 'r') as f:
             return [json.loads(line) for line in f if line.strip()]
-
-    def _find_camera(self, cam_id: int = 0) -> str:
-        """
-        This is just a way to figure out which /dev/video* is the camera<br>
-        The camera outputs on 3 devices<br>
-        Each device is a different format, but the order can change or extra cameras can cause the number to increase<br>
-        While this finds the device with the specified format,
-        it does not guarantee that the correct resolution and framerate are available.
-        
-        Returns
-        -------
-            str: The /dev/video* device path.
-        """
-
-        cam_format = self.cam_list[cam_id]["v4l2_format"]
-        cam_name = self.cam_list[cam_id]["name"]
-        ls = shutil.which("ls")
-        cat = shutil.which("cat")
-        v4l2_ctl = shutil.which("v4l2-ctl")
-        if ls is None or cat is None or v4l2_ctl is None:
-            self.error_callback("ls, cat, or v4l2-ctl command not found. Cannot find camera device.")
-            raise OSError("Required command not found")
-        try:
-            camera_devices_output = subprocess.run([ls, '/sys/class/video4linux/'],
-                                                   capture_output=True, text=True, check=True).stdout
-        except subprocess.CalledProcessError as err:
-            self.error_callback("Failed to list camera devices in /sys/class/video4linux/.")
-            raise OSError("Failed to list camera devices in /sys/class/video4linux/.") from err
-        for device in camera_devices_output.splitlines():
-            try:
-                if ((re.search(cam_name, subprocess.run([cat, f'/sys/class/video4linux/{device}/name'],
-                                                        capture_output=True, text=True, check=True).stdout) is not None) and
-                (re.search(cam_format, subprocess.run([v4l2_ctl, '--device', f'/dev/{device}', '--list-formats'],
-                                                            capture_output=True, text=True, check=True).stdout) is not None)):
-                        return f"/dev/{device}"
-            except subprocess.CalledProcessError as err:
-                self.error_callback(f"Command v4l2-ctl failed for device {device}.")
-                raise OSError(f"Command v4l2-ctl failed for device {device}.") from err
-        self.error_callback(f"Could not find {cam_name} device with {cam_format} format")
-        raise OSError("Camera device not found")
 
     def _read_file(self, file_name:str) -> tuple[list[str], str, float]:
         # Open file

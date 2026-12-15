@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from object_detection.config.camera_config import CameraConfig
+
 from .cv_dataclasses import BBox, LocalizationResultsMap, Pose, TriangulationParameters
 
 
@@ -18,9 +20,9 @@ class Track:
     bearings: list[float]
 
 class ObjectTriangulator:
-    def __init__(self, info_callback: Callable[[str], None], cam_list: dict) -> None:
+    def __init__(self, info_callback: Callable[[str], None], cam_config: CameraConfig) -> None:
         self.info_callback = info_callback
-        self.cam_list = cam_list
+        self.cam_config = cam_config
         self.params = TriangulationParameters()
         self.obj_tracks: dict[int, Track] = {} # {oid: {A, b, bearings}}
 
@@ -30,7 +32,7 @@ class ObjectTriangulator:
         results: LocalizationResultsMap = {}
         for bbox in obj_list:
             oid = bbox.object_id
-            bearing = np.arctan((bbox.c_x - self.cam_list[0]["c_x"]) / self.cam_list[0]["focal_px"]) + pos.head
+            bearing = np.arctan((bbox.c_x - self.cam_config.intrinsics.cx) / self.cam_config.intrinsics.fx) + pos.head
             a_new = np.array([-np.sin(bearing), np.cos(bearing)])
             b_new = np.array([-np.sin(bearing) * pos.x + np.cos(bearing) * pos.y])
             bearing %= np.pi # for use in bearing verification

@@ -118,7 +118,6 @@ class BuoyDetectionNode(Node):
                 detection_msg.object_id = detection["object_id"]
                 detection_msg.class_id = detection["class_id"]
                 detection_msg.obj_label = detection["obj_label"]
-                detection_msg.angle_to_object = detection["angle_to_object"]
                 frame_results.detection_results.append(detection_msg)
             msg.detection_results.append(frame_results)
         self.object_detection_results_publisher.publish(msg)
