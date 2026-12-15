@@ -10,14 +10,15 @@ from jsonc_parser.parser import JsoncParser
 from pymap3d import enu2geodetic, geodetic2enu
 
 import rclpy
+from geometry_msgs.msg import Quaternion
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Bool, Float32, String
 
-from autoboat_msgs.msg import LocalizationNodeParameters, LocalizationResults, LocalizedObject, ObjectDetectionResultsList
+from autoboat_msgs.msg import LocalizationResults, LocalizedObject, ObjectDetectionResultsList
 
-from .cv_library.cv_dataclasses import BBox, Frustum, LocalizationResultsMap, Pose
+from .cv_library.cv_dataclasses import BBox, Frustum, LocalizationNodeParameters, LocalizationResultsMap, Pose
 from .cv_library.localization_filter import LocalizationFilter
 from .cv_library.stereo_depth import StereoMatcher
 from .cv_library.triangulation import ObjectTriangulator
@@ -34,8 +35,13 @@ class LocalizationNode(Node):
     def __init__(self) -> None:
         super().__init__('localization_node')
         self.params = LocalizationNodeParameters()
-        self._read_default_parameters()
         self.cam_list = self._read_camera_config()
+
+        self.triangulator = ObjectTriangulator(self.get_logger().info, self.cam_list)
+        self.stereo_matcher = StereoMatcher(self.get_logger().info, self.cam_list)
+        self.localization_filter = LocalizationFilter(self.get_logger().info, self.triangulator.delete_track)
+
+        self._read_default_parameters()
 
         self.localization_results_publisher = self.create_publisher(
             msg_type=LocalizationResults, topic="/localization_results", qos_profile=10
@@ -47,6 +53,8 @@ class LocalizationNode(Node):
         self.create_subscription(msg_type=NavSatFix, topic="/position", callback=self._position_callback,
                                  qos_profile=qos_profile_sensor_data)
         self.create_subscription(msg_type=Float32, topic="/heading", callback=self._heading_callback,
+                                 qos_profile=qos_profile_sensor_data)
+        self.create_subscription(msg_type=Quaternion, topic="/compass_quaternion", callback=self._quat_callback,
                                  qos_profile=qos_profile_sensor_data)
         self.create_subscription(msg_type=ObjectDetectionResultsList, topic="/object_detection_results_list",
                                  callback=self._object_detection_callback, qos_profile=10)
@@ -62,10 +70,6 @@ class LocalizationNode(Node):
         }
         self.valid_origin_position = True
         self.valid_heading = True
-
-        self.triangulator = ObjectTriangulator(self.get_logger().info, self.cam_list)
-        self.stereo_matcher = StereoMatcher(self.get_logger().info, self.cam_list)
-        self.localization_filter = LocalizationFilter(self.get_logger().info, self.triangulator.delete_track)
 
     def _read_default_parameters(self) -> None:
         try:
@@ -86,12 +90,12 @@ class LocalizationNode(Node):
 
     def _position_callback(self, msg: NavSatFix) -> None:
         with self.position_lock:
-            if not self.valid_origin_position:
-                self.origin_position["latitude"] = msg.latitude
-                self.origin_position["longitude"] = msg.longitude
-                self.origin_position["altitude"] = 0
-                self.valid_origin_position = True
             if self.valid_heading:
+                if not self.valid_origin_position:
+                    self.origin_position["latitude"] = msg.latitude
+                    self.origin_position["longitude"] = msg.longitude
+                    self.origin_position["altitude"] = 0
+                    self.valid_origin_position = True
                 enu = geodetic2enu(msg.latitude, msg.longitude, self.cam_list[0]["altitude"], self.origin_position["latitude"],
                                    self.origin_position["longitude"], self.origin_position["altitude"])
                 forward = self.cam_list[0]["gps_dist"]
@@ -103,12 +107,18 @@ class LocalizationNode(Node):
                 self.current_position.y = enu[1] + d_x
                 self.current_position.z = self.cam_list[0]["altitude"] # We could set it to enu[2]
 
+    def _quat_callback(self, msg: Quaternion) -> None:
+        with self.position_lock:
+            self.current_position.head = np.radians(msg.w * 180)
+            self.current_position.head = 0
+
     def _localization_parameters_callback(self, msg: String) -> None:
         new_parameters_json = json.loads(msg.data)
         self._update_parameters(new_parameters_json)
 
     def _object_detection_callback(self, msg: ObjectDetectionResultsList) -> None:
         if not self.valid_origin_position or not self.valid_heading:
+            self.get_logger().warn(f"Position: {self.valid_origin_position}\nHeading: {self.valid_heading}")
             return
         with self.position_lock:
             # Copy position data so it doesn't change mid-calculation
@@ -141,6 +151,7 @@ class LocalizationNode(Node):
 
     def _calc_frustum(self, curr_pos: dict[float, float, float, float]) -> Frustum:
         # For now assume camera is level
+        # Maybe move this calculation to localization_filter?
         forward = np.array([ # normalized forward vector of the camera
             np.cos(curr_pos.head),
             np.sin(curr_pos.head),
@@ -152,7 +163,7 @@ class LocalizationNode(Node):
         up = np.array([0, 0, 1]) # normalized up vector of the camera
         position = np.array([curr_pos.x, curr_pos.y, curr_pos.z])
         near_clip = 0.5 # distance to close end of frustum
-        far_clip = 2000 # distance to far end of frustum. would need real testing
+        far_clip = 50 # distance to far end of frustum. would need real testing
         vfov = 2 * np.arctan(self.cam_list[0]["height"] / 2 / self.cam_list[0]["focal_px"])
         height_near = 2 * near_clip * np.tan(vfov / 2)
         width_near = height_near * self.cam_list[0]["width"] / self.cam_list[0]["height"]

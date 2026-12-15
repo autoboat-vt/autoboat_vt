@@ -19,6 +19,8 @@ import yaml
 from cuda.bindings import runtime as cuda_runtime
 from gi.repository import GLib, Gst
 
+from object_detection.config.camera_config import get_camera_config
+
 os.environ["USE_NEW_NVSTREAMMUX"] = "yes"
 # os.environ['GST_DEBUG'] = "3"
 
@@ -79,6 +81,7 @@ class DeepStreamEngine:
         self.close_callback = close_callback
 
         self.cam_list = self._read_camera_config()
+        self.cam_info = get_camera_config()
         if CAMERA:
             self.cam_list[0]["device"] = self._find_camera()
 
@@ -360,6 +363,8 @@ class DeepStreamEngine:
             msg["threshold"] = -1.0
             msg["yolo_version"] = -1
 
+        points_to_rectify = [[], []]
+
         # Retrieve batch metadata from the gst_buffer
         # Note that pyds.gst_buffer_get_nvds_batch_meta() expects the
         # C address of gst_buffer as input, which is obtained with hash(gst_buffer)
@@ -377,8 +382,11 @@ class DeepStreamEngine:
             except StopIteration:
                 break
 
+            if frame_meta.source_id not in {0, 1}:
+                self.error_callback(f"Unexpected source ID: {frame_meta.source_id}")
+
             msg["ntp_timestamp"] = frame_meta.ntp_timestamp
-            msg["detection_results"].append([])
+            msg["frame_num"] = frame_meta.frame_num
 
             if (frame_meta.source_id == 0 and frame_meta.frame_num % 60 == 0):
                 current_time = time.time()
@@ -410,8 +418,8 @@ class DeepStreamEngine:
                 obj_results["obj_label"] = obj_meta.obj_label
                 obj_results["angle_to_object"] = np.arctan((mid_x - self.cam_list[0]["width"] / 4)
                                                            / self.cam_list[0]["focal_px"]) * 180 / pi
-                if frame_meta.source_id not in {0, 1}:
-                    self.error_callback(f"Unexpected source ID: {frame_meta.source_id}")
+
+                points_to_rectify[frame_meta.source_id].append([mid_x, mid_y])
                 msg["detection_results"][frame_meta.source_id].append(obj_results)
 
                 obj_meta.text_params.display_text = f"{obj_meta.obj_label} {obj_meta.object_id} {obj_meta.confidence:.2f}."
@@ -426,6 +434,11 @@ class DeepStreamEngine:
             except StopIteration:
                 break
 
+        rectified_points = self._rectify_points(points_to_rectify[0], points_to_rectify[1])
+        for i in range(len(points_to_rectify)):
+            for j in range(len(points_to_rectify[i])):
+                msg["detection_results"][i][j]["x_position"] = rectified_points[i][j][0]
+                msg["detection_results"][i][j]["y_position"] = rectified_points[i][j][1]
         self.detection_callback(msg)
 
         return Gst.PadProbeReturn.OK
@@ -494,6 +507,20 @@ class DeepStreamEngine:
             self.image_callback(image_bytes)
 
         return Gst.PadProbeReturn.OK
+
+    def _rectify_points(self, pts_l: list[list[float]], pts_r: list[list[float]]) -> list[list[list[float]]]:
+        rectified_points = [[], []]
+        if (len(pts_l) != 0):
+            in_l = np.ascontiguousarray(pts_l, dtype=np.float64).reshape(-1, 1, 2)
+            rect_l = cv2.undistortPoints(in_l, self.cam_info.intrinsics.K_L, self.cam_info.intrinsics.D_L,
+                                         R=self.cam_info.intrinsics.R_L, P=self.cam_info.intrinsics.P_L)
+            rectified_points[0] = rect_l.reshape(-1, 2).tolist()
+        if (len(pts_r) != 0):
+            in_r = np.ascontiguousarray(pts_r, dtype=np.float64).reshape(-1, 1, 2)
+            rect_r = cv2.undistortPoints(in_r, self.cam_info.intrinsics.K_R, self.cam_info.intrinsics.D_R,
+                                            R=self.cam_info.intrinsics.R_R, P=self.cam_info.intrinsics.P_R)
+            rectified_points[1] = rect_r.reshape(-1, 2).tolist()
+        return rectified_points
 
     def _read_camera_config(self) -> dict:
         with open(CAMERA_CONFIG, 'r') as file:
@@ -597,7 +624,7 @@ class DeepStreamEngine:
         else:
             self.info_callback(f"Threshold is already {new_threshold}, not updating")
         return updated_value
-    
+
     def _update_model(self, new_model: str) -> bool:
         """Updates the model in the config file."""
         updated_value = False
@@ -634,7 +661,7 @@ class DeepStreamEngine:
         else:
             self.info_callback(f"Model is already {new_model}, not updating")
         return updated_value
-    
+
     def _update_jpg_compression_ratio(self, new_ratio: int) -> bool:
         """Updates the JPEG compression ratio for the image callback."""
         updated_value = False
@@ -648,7 +675,7 @@ class DeepStreamEngine:
         else:
             self.info_callback(f"JPEG compression ratio is already {new_ratio}, not updating")
         return updated_value
-      
+
     def _modify_config_lines(self, lines_split: list, new_model: str) -> tuple[list, list, list, bool]:
         onnx_lines = lines_split[1].split('\n')
         engine_lines = lines_split[2].split('\n')

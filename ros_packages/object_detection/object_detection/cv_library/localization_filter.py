@@ -93,8 +93,8 @@ class LocalizationFilter:
     def _object_in_frustum(self, frustum: dict, obj: FilteredResult) -> bool:
         # Compare the object to all six vectors
         # Check the dot product, if it is < 0, it is outside the frustum
-        v1 = obj.current_result - frustum['trf']
-        v2 = obj.current_result - frustum['bln']
+        v1 = obj.current_result - frustum.trf
+        v2 = obj.current_result - frustum.bln
         return (np.dot(frustum.far, v1) >= 0
             and np.dot(frustum.right, v1) >= 0
             and np.dot(frustum.top, v1) >= 0

@@ -4,6 +4,7 @@ import os
 import gi
 
 gi.require_version('Gst', '1.0')
+import json
 import re
 import shutil
 import subprocess
@@ -19,6 +20,8 @@ import yaml
 from cuda.bindings import runtime as cuda_runtime
 from gi.repository import GLib, Gst
 
+from object_detection.config.camera_config import get_camera_config
+
 os.environ["USE_NEW_NVSTREAMMUX"] = "yes"
 # os.environ['GST_DEBUG'] = "3"
 
@@ -33,6 +36,10 @@ MEMORY_TYPE = 0
 EARTH_RADIUS = 6378137.0  # Radius of Earth in meters
 
 PATH_TO_PKG_DIR = "/home/ws/ros_packages" if IS_DEV_CONTAINER else f"{os.path.expanduser('~')}/autoboat_vt/ros_packages"
+
+RUN_NUM = 5
+START_FRAME = 2700
+PUB_NUM = 60 # Which frame number to start publishing pose data
 
 YOLO_CONFIG = {
     11: f"{PATH_TO_PKG_DIR}/object_detection/object_detection/config/yolo11_config.yaml",
@@ -57,6 +64,7 @@ class DeepStreamEngine:
     def __init__(
       self, detection_callback:Callable[[dict], None],
       image_callback:Callable[[bytes], None],
+      pose_callback:Callable[[dict], None],
       info_callback:Callable[[str], None],
       warn_callback:Callable[[str], None],
       error_callback:Callable[[str], None],
@@ -69,12 +77,15 @@ class DeepStreamEngine:
         }
         self.detection_callback = detection_callback
         self.image_callback = image_callback
+        self.pose_callback = pose_callback
         self.info_callback = info_callback
         self.warn_callback = warn_callback
         self.error_callback = error_callback
         self.close_callback = close_callback
 
         self.cam_list = self._read_camera_config()
+        self.cam_info = get_camera_config()
+        self.frame_logs = self._read_frame_logs()
 
         self.camera_focal_px = self.cam_list[0]["focal_px"]
 
@@ -92,6 +103,7 @@ class DeepStreamEngine:
         self.file_lock = Lock()
         self.latest_frame: np.ndarray | None = None
         self.last_published_frame_number = -1
+        self.count = START_FRAME
         if INFERENCE:
             with self.file_lock:
                 file_results = self._read_file(YOLO_CONFIG[self.yolo_ver])
@@ -100,7 +112,7 @@ class DeepStreamEngine:
                 self.parameters["threshold"] = file_results[2]
 
         self._init_pipeline()
-    
+
     def _init_pipeline(self) -> None:
         self.pipeline = Gst.Pipeline()
 
@@ -108,11 +120,12 @@ class DeepStreamEngine:
         streammux.set_property('batch-size', 2)
 
         source0 = Gst.ElementFactory.make("multifilesrc", "usb-cam-0")
-        source0.set_property('location', '/home/ws/frame_logs/run10/frames/frame%06d.png')
-        source0.set_property('caps', Gst.Caps.from_string('image/png, framerate=30/1'))
+        source0.set_property('location', f'/home/ws/frame_logs/run{RUN_NUM}/frames/%06d.jpeg')
+        source0.set_property('start-index', START_FRAME)
+        source0.set_property('caps', Gst.Caps.from_string('image/jpeg, framerate=30/1'))
         self.info_callback("Opening multifilesrc")
 
-        pngdec = Gst.ElementFactory.make('pngdec', 'png-dec')
+        jpegdec = Gst.ElementFactory.make('jpegdec', 'jpeg-dec')
 
         nvvidconvsrc0 = Gst.ElementFactory.make('nvvideoconvert', 'nvconverter-src-0')
         nvvidconvsrc0.set_property('nvbuf-memory-type', MEMORY_TYPE)
@@ -193,7 +206,7 @@ class DeepStreamEngine:
             sink = Gst.ElementFactory.make('fakesink', 'sink')
 
         self.pipeline.add(source0)
-        self.pipeline.add(pngdec)
+        self.pipeline.add(jpegdec)
         self.pipeline.add(nvvidconvsrc0)
         self.pipeline.add(caps_nvvidconvsrc0)
         self.pipeline.add(src_tee)
@@ -211,8 +224,8 @@ class DeepStreamEngine:
         self.pipeline.add(osd_caps)
         self.pipeline.add(sink)
 
-        source0.link(pngdec)
-        pngdec.link(nvvidconvsrc0)
+        source0.link(jpegdec)
+        jpegdec.link(nvvidconvsrc0)
         nvvidconvsrc0.link(caps_nvvidconvsrc0)
         caps_nvvidconvsrc0.link(src_tee)
 
@@ -291,13 +304,15 @@ class DeepStreamEngine:
         self.pipeline.set_state(Gst.State.NULL)
         self.loop.quit()
         self.info_callback("Pipeline stopped\n")
-    
+
     def _infer_probe(self, pad: Gst.Pad, info: Gst.PadProbeInfo, u_data: any) -> Gst.PadProbeReturn: # noqa: ARG002
         gst_buffer = info.get_buffer()
         if not gst_buffer:
             self.info_callback("Unable to get GstBuffer")
             return None
 
+        if (self.count >= PUB_NUM):
+            self.pose_callback(self.frame_logs[self.count])
         msg = {}
         msg["detection_results"] = [[], []]
         if INFERENCE:
@@ -308,6 +323,8 @@ class DeepStreamEngine:
             msg["model_name"] = "DISABLED"
             msg["threshold"] = -1.0
             msg["yolo_version"] = -1
+
+        points_to_rectify = [[], []]
 
         # Retrieve batch metadata from the gst_buffer
         # Note that pyds.gst_buffer_get_nvds_batch_meta() expects the
@@ -326,16 +343,19 @@ class DeepStreamEngine:
             except StopIteration:
                 break
 
-            msg["ntp_timestamp"] = frame_meta.ntp_timestamp
-            msg["detection_results"].append([])
+            if frame_meta.source_id not in {0, 1}:
+                self.error_callback(f"Unexpected source ID: {frame_meta.source_id}")
 
-            if (frame_meta.source_id == 0 and frame_meta.frame_num % 60 == 0):
-                current_time = time.time()
-                fps = 60 / (current_time - self.last_time)
-                self.last_time = current_time
-                self.info_callback(f"Frame: {frame_meta.frame_num}, avg FPS: {fps:.2f}")
-                # n_frame = pyds.get_nvds_buf_surface(hash(gst_buffer), frame_meta.batch_id)
-                # print(n_frame)
+            if (frame_meta.source_id == 0):
+                msg["ntp_timestamp"] = frame_meta.ntp_timestamp
+                msg["frame_num"] = frame_meta.frame_num
+                if (frame_meta.frame_num != self.count - START_FRAME):
+                    self.warn_callback(f"Frame counts out of sync. Frame_num: {frame_meta.frame_num}, Count: {self.count}")
+                if (frame_meta.frame_num % 60 == 0):
+                    current_time = time.time()
+                    fps = 60 / (current_time - self.last_time)
+                    self.last_time = current_time
+                    self.info_callback(f"Frame: {frame_meta.frame_num}, avg FPS: {fps:.2f}")
             l_obj = frame_meta.obj_meta_list
 
             # Iterate through each object in frame
@@ -351,8 +371,8 @@ class DeepStreamEngine:
                 obj_results["tracker_confidence"] = obj_meta.tracker_confidence
                 mid_x = obj_meta.tracker_bbox_info.org_bbox_coords.left + (obj_meta.tracker_bbox_info.org_bbox_coords.width / 2)
                 mid_y = obj_meta.tracker_bbox_info.org_bbox_coords.top + (obj_meta.tracker_bbox_info.org_bbox_coords.height / 2)
-                obj_results["x_position"] = mid_x
-                obj_results["y_position"] = mid_y
+                # obj_results["x_position"] = mid_x
+                # obj_results["y_position"] = mid_y
                 obj_results["width"] = obj_meta.tracker_bbox_info.org_bbox_coords.width
                 obj_results["height"] = obj_meta.tracker_bbox_info.org_bbox_coords.height
                 obj_results["object_id"] = obj_meta.object_id
@@ -360,8 +380,8 @@ class DeepStreamEngine:
                 obj_results["obj_label"] = obj_meta.obj_label
                 obj_results["angle_to_object"] = np.arctan((mid_x - self.cam_list[0]["width"] / 4)
                                                            / self.cam_list[0]["focal_px"]) * 180 / pi
-                if frame_meta.source_id not in {0, 1}:
-                    self.error_callback(f"Unexpected source ID: {frame_meta.source_id}")
+
+                points_to_rectify[frame_meta.source_id].append([mid_x, mid_y])
                 msg["detection_results"][frame_meta.source_id].append(obj_results)
 
                 obj_meta.text_params.display_text = f"{obj_meta.obj_label} {obj_meta.object_id} {obj_meta.confidence:.2f}."
@@ -376,7 +396,14 @@ class DeepStreamEngine:
             except StopIteration:
                 break
 
+        rectified_points = self._rectify_points(points_to_rectify[0], points_to_rectify[1])
+        for i in range(len(points_to_rectify)):
+            for j in range(len(points_to_rectify[i])):
+                msg["detection_results"][i][j]["x_position"] = rectified_points[i][j][0]
+                msg["detection_results"][i][j]["y_position"] = rectified_points[i][j][1]
+
         self.detection_callback(msg)
+        self.count += 1
 
         return Gst.PadProbeReturn.OK
 
@@ -445,9 +472,27 @@ class DeepStreamEngine:
 
         return Gst.PadProbeReturn.OK
 
+    def _rectify_points(self, pts_l: list[list[float]], pts_r: list[list[float]]) -> list[list[list[float]]]:
+        rectified_points = [[], []]
+        if (len(pts_l) != 0):
+            in_l = np.ascontiguousarray(pts_l, dtype=np.float64).reshape(-1, 1, 2)
+            rect_l = cv2.undistortPoints(in_l, self.cam_info.intrinsics.K_L, self.cam_info.intrinsics.D_L,
+                                         R=self.cam_info.intrinsics.R_L, P=self.cam_info.intrinsics.P_L)
+            rectified_points[0] = rect_l.reshape(-1, 2).tolist()
+        if (len(pts_r) != 0):
+            in_r = np.ascontiguousarray(pts_r, dtype=np.float64).reshape(-1, 1, 2)
+            rect_r = cv2.undistortPoints(in_r, self.cam_info.intrinsics.K_R, self.cam_info.intrinsics.D_R,
+                                            R=self.cam_info.intrinsics.R_R, P=self.cam_info.intrinsics.P_R)
+            rectified_points[1] = rect_r.reshape(-1, 2).tolist()
+        return rectified_points
+
     def _read_camera_config(self) -> dict:
         with open(CAMERA_CONFIG, 'r') as file:
             return yaml.safe_load(file)
+
+    def _read_frame_logs(self) -> list[dict[str, float | dict[str, float]]]:
+        with open(f"/home/ws/frame_logs/run{RUN_NUM}/frame_logs.jsonl", 'r') as f:
+            return [json.loads(line) for line in f if line.strip()]
 
     def _find_camera(self, cam_id: int = 0) -> str:
         """
@@ -547,7 +592,7 @@ class DeepStreamEngine:
         else:
             self.info_callback(f"Threshold is already {new_threshold}, not updating")
         return updated_value
-    
+
     def _update_model(self, new_model: str) -> bool:
         """Updates the model in the config file."""
         updated_value = False
@@ -584,7 +629,7 @@ class DeepStreamEngine:
         else:
             self.info_callback(f"Model is already {new_model}, not updating")
         return updated_value
-    
+
     def _update_jpg_compression_ratio(self, new_ratio: int) -> bool:
         """Updates the JPEG compression ratio for the image callback."""
         updated_value = False
@@ -598,7 +643,7 @@ class DeepStreamEngine:
         else:
             self.info_callback(f"JPEG compression ratio is already {new_ratio}, not updating")
         return updated_value
-      
+
     def _modify_config_lines(self, lines_split: list, new_model: str) -> tuple[list, list, list, bool]:
         onnx_lines = lines_split[1].split('\n')
         engine_lines = lines_split[2].split('\n')

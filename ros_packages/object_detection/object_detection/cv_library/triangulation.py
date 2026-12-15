@@ -33,7 +33,7 @@ class ObjectTriangulator:
             bearing = np.arctan((bbox.c_x - self.cam_list[0]["c_x"]) / self.cam_list[0]["focal_px"]) + pos.head
             a_new = np.array([-np.sin(bearing), np.cos(bearing)])
             b_new = np.array([-np.sin(bearing) * pos.x + np.cos(bearing) * pos.y])
-            bearing %= np.pi
+            bearing %= np.pi # for use in bearing verification
             if oid in self.obj_tracks:
                 # np.vstack is kinda slow, could be optimized. It copies every row
                 # May be good enough for what we need.
