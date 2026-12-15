@@ -19,6 +19,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Float32
+from geometry_msgs.msg import Quaternion
 
 IS_DEV_CONTAINER = re.search("/home/ws", os.getcwd()) is not None
 PATH_TO_PKG_DIR = "/home/ws/ros_packages" if IS_DEV_CONTAINER else f"{os.path.expanduser('~')}/autoboat_vt/ros_packages"
@@ -66,7 +67,13 @@ class CamCorderNode(Node):
         self.position = {
             "lon": 0,
             "lat": 0,
-            "head": 0
+            "head": 0,
+            "quat": {
+                "x": 0,
+                "y": 0,
+                "z": 0,
+                "w": 1
+            }
         }
         
         self.create_subscription(
@@ -74,6 +81,9 @@ class CamCorderNode(Node):
         )
         self.create_subscription( # heading is counterclockwise of true east
             msg_type=Float32, topic="/heading", callback=self._heading_callback, qos_profile=qos_profile_sensor_data
+        )
+        self.create_subscription(
+            msg_type=Quaternion, topic="/compass_quaternion", callback=self._quat_callback, qos_profile=qos_profile_sensor_data
         )
         self.count = 0
 
@@ -184,6 +194,7 @@ class CamCorderNode(Node):
                 "lat": self.position["lat"],
                 "lon": self.position["lon"],
                 "head": self.position["head"],
+                "quat": self.position["quat"],
                 "time": time.time()
             }
         with open(self.log_file, 'a') as file:
@@ -243,6 +254,13 @@ class CamCorderNode(Node):
     def _heading_callback(self, msg: Float32) -> None:
         with self.pos_lock:
             self.position["head"] = msg.data
+    
+    def _quat_callback(self, msg: Quaternion) -> None:
+        with self.pos_lock:
+            self.position["quat"]['x'] = msg.x
+            self.position["quat"]['y'] = msg.y
+            self.position["quat"]['z'] = msg.z
+            self.position["quat"]['w'] = msg.w
 
     def _get_storage_util(self) -> float:
         usage = shutil.disk_usage('/')
