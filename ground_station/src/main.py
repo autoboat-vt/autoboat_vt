@@ -1,11 +1,15 @@
 import http.server
 import mimetypes
+import os
 import socketserver
 import sys
 import threading
 import time
 from collections.abc import Callable
 from typing import Any, NoReturn
+
+# needs to be done before importing qtpy
+os.environ["QT_API"] = "pyside6"
 
 from qtpy.QtCore import QThread, QtMsgType, qInstallMessageHandler
 from qtpy.QtGui import QCloseEvent, QIcon

@@ -82,8 +82,10 @@ class GroundStationWidget(QWidget):
         self.waypoints: list[list[float]] = []
         self.num_waypoints: int = 0
 
-        # table rows that currently display a time-to-arrival estimate
-        self._eta_rows_filled: set[int] = set()
+        # rows before this index are marked visited, and the next few rows display an ETA
+        self._eta_visited_limit: int = 0
+        self._eta_etas: dict[int, str] = {}
+        self._last_telemetry_text: str | None = None
 
         # buoy_name => {"lat": float, "lon": float}
         self.buoys: dict[str, dict[str, float]] = {}
@@ -714,11 +716,8 @@ class GroundStationWidget(QWidget):
         max_distance = dialog.get_max_distance_m()
 
         for _ in range(count):
-            # sqrt of a uniform sample keeps the points evenly spread over the disc
-            # instead of clustering them near the center
-            distance = max_distance * float(np.sqrt(self.test_waypoint_rng.random()))
-            bearing = float(self.test_waypoint_rng.uniform(0, 360))
-
+            distance = max_distance * self.test_waypoint_rng.random()
+            bearing = self.test_waypoint_rng.uniform(0, 360)
             latitude, longitude = misc.destination_point_m(float(boat_lat), float(boat_lon), bearing, distance)
             self.map_bridge.add_waypoint(latitude, longitude)
 
@@ -786,8 +785,7 @@ class GroundStationWidget(QWidget):
         data_log_file = Path(constants.DATA_LOGS_DIR / f"{timestamp}.csv")
         data_log_file.touch(exist_ok=True)
 
-        constants.SM.write("data_log_file_path", data_log_file.as_posix())
-        constants.SM.write("data_logging_active", True)
+        constants.SM.write_many({"data_log_file_path": data_log_file.as_posix(), "data_logging_active": True})
         constants.DL.start()
         self.boat_status_source.connect(constants.DL.write_from_qthread)
 
@@ -1112,7 +1110,8 @@ class GroundStationWidget(QWidget):
             self.right_tab1_table.setRowCount(0)
             self.right_tab1_table.setColumnCount(3)
             self.right_tab1_table.setHorizontalHeaderLabels(["Latitude", "Longitude", "ETA"])
-            self._eta_rows_filled = set()
+            self._eta_visited_limit = 0
+            self._eta_etas = {}
 
             eta_header = self.right_tab1_table.horizontalHeaderItem(2)
             if eta_header is not None:
@@ -1192,6 +1191,7 @@ class GroundStationWidget(QWidget):
         row is left blank so that stale values do not linger.
         """
 
+        row_count = self.right_tab1_table.rowCount()
         if self.right_tab1_table.columnCount() <= 2:
             return
 
@@ -1201,19 +1201,27 @@ class GroundStationWidget(QWidget):
         if not isinstance(current_index, int) or current_index < 0:
             current_index = 0
 
-        visited_rows = set(range(min(current_index, self.right_tab1_table.rowCount())))
+        new_visited_limit = min(current_index, row_count)
+        new_etas = self._compute_waypoint_etas()
+        prev_visited_limit = self._eta_visited_limit
+        prev_etas = self._eta_etas
 
-        labels: dict[int, str] = dict.fromkeys(visited_rows, "✓ visited")
-        labels.update(self._compute_waypoint_etas())
-
-        touched_rows = labels.keys() | self._eta_rows_filled
+        # only rows whose visited state changed, plus rows with an old or new ETA, need updating
+        changed_visited = range(min(prev_visited_limit, new_visited_limit), max(prev_visited_limit, new_visited_limit))
+        touched_rows = set(prev_etas) | set(new_etas) | set(changed_visited)
 
         for row in touched_rows:
-            if not 0 <= row < self.right_tab1_table.rowCount():
+            if not 0 <= row < row_count:
                 continue
 
-            text = labels.get(row, "")
-            visited = row in visited_rows
+            visited = row < new_visited_limit
+            text = "✓ visited" if visited else new_etas.get(row, "")
+            prev_visited = row < prev_visited_limit
+            prev_text = "✓ visited" if prev_visited else prev_etas.get(row, "")
+
+            if text == prev_text and visited == prev_visited:
+                continue
+
             item = self.right_tab1_table.item(row, 2)
 
             if item is None:
@@ -1229,7 +1237,8 @@ class GroundStationWidget(QWidget):
 
             item.setForeground(QBrush(constants.GREY if visited else constants.FONT_COLOR))
 
-        self._eta_rows_filled = set(labels)
+        self._eta_visited_limit = new_visited_limit
+        self._eta_etas = new_etas
 
     @Slot(tuple)
     def check_telemetry_waypoints(self, request_result: tuple[list[list[int | float]], constants.TelemetryStatus]) -> None:
@@ -1330,14 +1339,12 @@ class GroundStationWidget(QWidget):
                         f"Changed telemetry server URL to {new_url}, was {constants.SM.read_str('telemetry_server_url')}."
                     )
 
-                    constants.SM.write("telemetry_server_url", new_url)
-                    tmp_dict = {}
-                    for endpoint, value in constants.SM.read_dict("telemetry_server_endpoints").items():
-                        path_tail = "/".join(value.split("/")[-2:])
-                        new_endpoint_url = constants.SM.read_str("telemetry_server_url") + path_tail
-                        tmp_dict[endpoint] = new_endpoint_url
-
-                    constants.SM.write("telemetry_server_endpoints", tmp_dict)
+                    endpoints = constants.SM.read_dict("telemetry_server_endpoints") or {}
+                    new_endpoints = {
+                        endpoint: new_url + "/".join(value.split("/")[-2:])
+                        for endpoint, value in endpoints.items()
+                    }
+                    constants.SM.write_many({"telemetry_server_url": new_url, "telemetry_server_endpoints": new_endpoints})
 
                 else:
                     logger.warning("No new telemetry server URL provided, keeping old one.")
@@ -1594,10 +1601,9 @@ class GroundStationWidget(QWidget):
             size = 0.2
             svg_str = no_go_html.as_str() + decision_zone_html.as_str()
 
-            self.map_bridge.update_no_sail_svg(svg_str, size)
-            self.map_bridge.update_velocity_svg(velocity_html.as_str(), size)
-            self.map_bridge.update_wind_svg(wind_html.as_str())
-            self.map_bridge.update_compass_svg(heading + wind_direction)
+            self.map_bridge.update_diagnostics_svgs(
+                svg_str, velocity_html.as_str(), wind_html.as_str(), size, heading + wind_direction
+            )
 
         # region data validation and defaulting
         try:
@@ -1621,9 +1627,13 @@ class GroundStationWidget(QWidget):
 
         instance_changed = constants.SM.read_bool("has_telemetry_server_instance_changed")
         if instance_changed:
-            constants.SM.write("remote_autopilot_param_hash", "")
-            constants.SM.write("data_logging_active", False)
-            constants.SM.write("data_log_file_path", "")
+            constants.SM.write_many(
+                {
+                    "remote_autopilot_param_hash": "",
+                    "data_logging_active": False,
+                    "data_log_file_path": "",
+                }
+            )
             self.refresh_autopilot_config_signal.emit(True)
 
             self.start_data_logging_button.setDisabled(False)
@@ -1658,6 +1668,8 @@ class GroundStationWidget(QWidget):
         else:
             telemetry_text = "Boat data received, but could not determine boat type."
 
-        self.left_text_section.setText(telemetry_text)
+        if telemetry_text != self._last_telemetry_text:
+            self._last_telemetry_text = telemetry_text
+            self.left_text_section.setText(telemetry_text)
 
     # endregion pyqt thread functions

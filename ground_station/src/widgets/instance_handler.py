@@ -202,6 +202,8 @@ class InstanceHandler(QWidget):
 
         self.timer = misc.copy_qtimer(constants.ONE_SECOND_TIMER)
         self.widgets_by_id: dict[int, InstanceWidget] = {}
+        self._ordered_widgets: list[InstanceWidget] = []
+        self._active_instance_id: int | None = None
 
         self.sort_by: InstanceHandler.SortBy = InstanceHandler.SortBy.TIME_SINCE_UPDATED
         self.on_sort_by_changed(self.sort_by.name)
@@ -337,8 +339,12 @@ class InstanceHandler(QWidget):
 
                         if instance_user == constants.SM.read_str("telemetry_server_instance_user"):
                             logger.info("Username also matches, reconnect successful.")
-                            constants.SM.write("telemetry_server_instance_id", previous_instance_id)
-                            constants.SM.write("has_telemetry_server_instance_changed", False)
+                            constants.SM.write_many(
+                                {
+                                    "telemetry_server_instance_id": previous_instance_id,
+                                    "has_telemetry_server_instance_changed": False,
+                                }
+                            )
 
                         else:
                             logger.warning(
@@ -347,8 +353,12 @@ class InstanceHandler(QWidget):
 
                     else:
                         new_instance_id: int = random.choice(available_ids)
-                        constants.SM.write("telemetry_server_instance_id", new_instance_id)
-                        constants.SM.write("has_telemetry_server_instance_changed", True)
+                        constants.SM.write_many(
+                            {
+                                "telemetry_server_instance_id": new_instance_id,
+                                "has_telemetry_server_instance_changed": True,
+                            }
+                        )
                         logger.info(
                             "Cannot find instance with matching ID on server when attempting to reconnect. "
                             f"Connected to instance with ID #{new_instance_id} instead."
@@ -359,8 +369,12 @@ class InstanceHandler(QWidget):
                         "Cannot find any instances on server when attempting to reconnect. Creating an instance to connect to."
                     )
                     new_instance_id = constants.REQ_SESSION.get(misc.get_route("create_instance")).json()
-                    constants.SM.write("telemetry_server_instance_id", new_instance_id)
-                    constants.SM.write("has_telemetry_server_instance_changed", True)
+                    constants.SM.write_many(
+                        {
+                            "telemetry_server_instance_id": new_instance_id,
+                            "has_telemetry_server_instance_changed": True,
+                        }
+                    )
 
             except RequestException:
                 self.connection_history.append(constants.TelemetryStatus.FAILURE)
@@ -387,8 +401,12 @@ class InstanceHandler(QWidget):
 
             if instance_id == constants.SM.read_int("telemetry_server_instance_id"):
                 if len(not_deprecated_ids) >= 1:
-                    constants.SM.write("telemetry_server_instance_id", random.choice(not_deprecated_ids))
-                    constants.SM.write("has_telemetry_server_instance_changed", True)
+                    constants.SM.write_many(
+                        {
+                            "telemetry_server_instance_id": random.choice(not_deprecated_ids),
+                            "has_telemetry_server_instance_changed": True,
+                        }
+                    )
                     logger.warning(
                         f"The instance you were connected to, #{instance_id}, has been removed. "
                         f"You have been connected to instance "
@@ -399,8 +417,12 @@ class InstanceHandler(QWidget):
                 else:
                     try:
                         new_instance_id: int = constants.REQ_SESSION.get(misc.get_route("create_instance")).json()
-                        constants.SM.write("telemetry_server_instance_id", new_instance_id)
-                        constants.SM.write("has_telemetry_server_instance_changed", True)
+                        constants.SM.write_many(
+                            {
+                                "telemetry_server_instance_id": new_instance_id,
+                                "has_telemetry_server_instance_changed": True,
+                            }
+                        )
                         logger.warning(
                             f"The instance you were connected to, #{instance_id}, has been removed. "
                             f"A new instance has been created with ID #{new_instance_id} and you have been connected to it."
@@ -420,7 +442,9 @@ class InstanceHandler(QWidget):
             widget = self.widgets_by_id.get(instance_info.instance_id)
             if widget:
                 widget.updated_at = instance_info.updated_at
-                widget.updated_at_label.setText(instance_info.updated_at.strftime("%Y-%m-%d %I:%M:%S %p"))
+                updated_at_text = instance_info.updated_at.strftime("%Y-%m-%d %I:%M:%S %p")
+                if widget.updated_at_label.text() != updated_at_text:
+                    widget.updated_at_label.setText(updated_at_text)
 
                 if widget.instance_identifier != instance_info.instance_identifier:
                     widget.instance_name_edit.setText(instance_info.instance_identifier)
@@ -432,13 +456,20 @@ class InstanceHandler(QWidget):
                 except ValueError as e:
                     logger.warning(f"Skipping invalid instance data: {e}")
 
-        for widget in sorted(self.widgets_by_id.values(), key=self.sort_key):
-            self.instances_layout.addWidget(widget)
+        active_instance_id = constants.SM.read_int("telemetry_server_instance_id")
+        ordered_widgets = sorted(self.widgets_by_id.values(), key=self.sort_key)
 
-            if widget.instance_id == constants.SM.read_int("telemetry_server_instance_id"):
-                widget.setStyleSheet(InstanceWidget.activated_style_sheet)
-            else:
-                widget.setStyleSheet(InstanceWidget.style_sheet)
+        if ordered_widgets != self._ordered_widgets or active_instance_id != self._active_instance_id:
+            for widget in ordered_widgets:
+                self.instances_layout.addWidget(widget)
+
+                if widget.instance_id == active_instance_id:
+                    widget.setStyleSheet(InstanceWidget.activated_style_sheet)
+                else:
+                    widget.setStyleSheet(InstanceWidget.style_sheet)
+
+            self._ordered_widgets = ordered_widgets
+            self._active_instance_id = active_instance_id
 
         if self.current_search_text:
             self.filter_instances(self.current_search_text)
@@ -482,8 +513,12 @@ class InstanceHandler(QWidget):
                 new_instance_id: int = constants.REQ_SESSION.get(misc.get_route("create_instance")).json()
 
                 alert_message = f"All instances deleted. New instance created with ID #{new_instance_id}."
-                constants.SM.write("telemetry_server_instance_id", new_instance_id)
-                constants.SM.write("has_telemetry_server_instance_changed", True)
+                constants.SM.write_many(
+                    {
+                        "telemetry_server_instance_id": new_instance_id,
+                        "has_telemetry_server_instance_changed": True,
+                    }
+                )
 
             logger.info(f"{alert_message}")
 
@@ -737,9 +772,13 @@ class InstanceWidget(QFrame):
             try:
                 constants.REQ_SESSION.get(urljoin(misc.get_route("get_instance_info"), str(self.instance_id)))
 
-                constants.SM.write("telemetry_server_instance_id", self.instance_id)
-                constants.SM.write("has_telemetry_server_instance_changed", True)
-                constants.SM.write("start_time", time.time())
+                constants.SM.write_many(
+                    {
+                        "telemetry_server_instance_id": self.instance_id,
+                        "has_telemetry_server_instance_changed": True,
+                        "start_time": time.time(),
+                    }
+                )
                 logger.info(f"Connected to instance #{self.instance_id} ({self.instance_identifier}).")
 
             except RequestException as e:
@@ -752,8 +791,12 @@ class InstanceWidget(QFrame):
         if self.instance_id == constants.SM.read_int("telemetry_server_instance_id"):
             try:
                 new_instance_id: int = constants.REQ_SESSION.get(misc.get_route("create_instance")).json()
-                constants.SM.write("telemetry_server_instance_id", new_instance_id)
-                constants.SM.write("has_telemetry_server_instance_changed", True)
+                constants.SM.write_many(
+                    {
+                        "telemetry_server_instance_id": new_instance_id,
+                        "has_telemetry_server_instance_changed": True,
+                    }
+                )
 
                 constants.REQ_SESSION.delete(urljoin(misc.get_route("delete_instance"), str(self.instance_id)))
 

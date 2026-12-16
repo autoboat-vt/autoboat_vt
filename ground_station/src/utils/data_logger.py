@@ -216,8 +216,8 @@ class DataLogger(QObject):
         """
 
         boat_data, _ = request_result
-
-        self.bulk_write(DataLogEntry(key_name=key, data=value) for key, value in boat_data.items())
+        now = datetime.now(timezone.utc)
+        self.bulk_write(DataLogEntry(key_name=key, data=value, write_time=now) for key, value in boat_data.items())
 
     @Slot()
     def start(self) -> None:

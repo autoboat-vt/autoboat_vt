@@ -825,6 +825,19 @@ class MapViewerServer(QObject):
             self._call("update_compass_svg", degree)
 
         @_map_api
+        def update_diagnostics_svgs(
+            self,
+            no_sail_html: str,
+            velocity_html: str,
+            wind_html: str,
+            size: float,
+            compass_degree: float,
+        ) -> None:
+            """Update all diagnostic SVG overlays in a single JS call."""
+
+            self._call("update_diagnostics_svgs", no_sail_html, velocity_html, wind_html, size, compass_degree)
+
+        @_map_api
         def set_keybinds(self, bindings: dict[str, str]) -> None:
             """Push a keybind map ``{action: combo}`` to the TS frontend."""
 

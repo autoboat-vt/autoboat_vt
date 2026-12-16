@@ -450,8 +450,10 @@ export class LatLonGridManager {
             const onScreen = x >= 0 && x <= widthPx - LABEL_RIGHT_RESERVE_PX;
 
             label.style.display = onScreen ? "" : "none";
-            // Clamp the few pixels a label needs so it stays fully readable.
-            const clampedX = Math.min(Math.max(x, LABEL_INSET_PX), widthPx - LABEL_RIGHT_RESERVE_PX);
+            const halfLabelWidth = label.offsetWidth / 2;
+            const minX = LABEL_INSET_PX + halfLabelWidth;
+            const maxX = Math.max(minX, widthPx - LABEL_RIGHT_RESERVE_PX - halfLabelWidth);
+            const clampedX = Math.min(Math.max(x, minX), maxX);
             label.style.left = `${clampedX}px`;
         };
 

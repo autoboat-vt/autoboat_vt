@@ -1,18 +1,18 @@
 import { Control, control, DomEvent, DomUtil, type Map as LeafletMap } from "leaflet";
 
 /**
- * Leaflet control that places the scale bar to the left of the zoom buttons in
- * a single horizontal row.
+ * Leaflet control that places the compass, scale bar, and zoom buttons in a
+ * single horizontal row.
  *
  * Leaflet stacks every control in a corner vertically, so there is no built-in
- * way to put two of them side by side. This control owns both, adds them to the
- * map normally, and then moves their containers into its own row element.
+ * way to put them side by side. This control adds them to the map and moves
+ * their containers into its own row element.
  */
 export class ZoomScaleRowControl extends Control {
     private readonly zoomControl = control.zoom();
     private readonly scaleControl = control.scale();
 
-    constructor() {
+    constructor(private readonly compassControl: Control) {
         super({ position: "bottomright" });
     }
 
@@ -23,12 +23,17 @@ export class ZoomScaleRowControl extends Control {
         DomEvent.disableClickPropagation(row);
         DomEvent.disableScrollPropagation(row);
 
+        this.compassControl.addTo(map);
         this.zoomControl.addTo(map);
         this.scaleControl.addTo(map);
 
-        // Scale first, so flex lays it out to the left of the zoom buttons.
+        const compassContainer = this.compassControl.getContainer();
+        // Keep the compass, scale, and zoom controls in that order.
         const scaleContainer = this.scaleControl.getContainer();
         const zoomContainer = this.zoomControl.getContainer();
+        if (compassContainer !== undefined) {
+            row.append(compassContainer);
+        }
         if (scaleContainer !== undefined) {
             row.append(scaleContainer);
         }
@@ -40,6 +45,7 @@ export class ZoomScaleRowControl extends Control {
     }
 
     override onRemove(_map: LeafletMap): void {
+        this.compassControl.remove();
         this.zoomControl.remove();
         this.scaleControl.remove();
     }

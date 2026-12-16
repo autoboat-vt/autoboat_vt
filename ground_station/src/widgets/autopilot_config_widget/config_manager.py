@@ -139,6 +139,9 @@ class AutopilotConfigManager(QWidget):
         self.timer = misc.copy_qtimer(constants.HALF_SECOND_TIMER)
 
         self.widgets_by_hash: dict[str, ConfigWidget] = {}
+        self._ordered_widgets: list[ConfigWidget] = []
+        self._active_hash: str | None = None
+        self._last_hashes: list[dict[str, Any]] | None = None
         self.sort_by = self.SortBy.DESCRIPTION
 
         self.current_search_text: str = ""
@@ -276,6 +279,9 @@ class AutopilotConfigManager(QWidget):
         available_hashes, status = request_result
 
         if status == constants.TelemetryStatus.SUCCESS:
+            changed = available_hashes != self._last_hashes
+            self._last_hashes = available_hashes
+
             self.configs_container.setUpdatesEnabled(False)
 
             existing_hashes = set(self.widgets_by_hash.keys())
@@ -310,14 +316,21 @@ class AutopilotConfigManager(QWidget):
                     except Exception as e:
                         logger.warning(f"Failed to create widget for hash {hash_info.hash_value}: {e}")
 
-            for widget in sorted(self.widgets_by_hash.values(), key=self.sort_key):
-                self.configs_layout.addWidget(widget)
+            ordered_widgets = sorted(self.widgets_by_hash.values(), key=self.sort_key)
+            active_hash = constants.SM.read_str("remote_autopilot_param_hash")
 
-                if widget.hash_value == constants.SM.read_str("remote_autopilot_param_hash"):
-                    widget.setStyleSheet(ConfigWidget.activated_style_sheet)
+            if changed or ordered_widgets != self._ordered_widgets or active_hash != self._active_hash:
+                for widget in ordered_widgets:
+                    self.configs_layout.addWidget(widget)
 
-                else:
-                    widget.setStyleSheet(ConfigWidget.style_sheet)
+                    if widget.hash_value == active_hash:
+                        widget.setStyleSheet(ConfigWidget.activated_style_sheet)
+
+                    else:
+                        widget.setStyleSheet(ConfigWidget.style_sheet)
+
+                self._ordered_widgets = ordered_widgets
+                self._active_hash = active_hash
 
             if self.current_search_text:
                 self.filter_instances(self.current_search_text)
@@ -343,7 +356,9 @@ class AutopilotConfigManager(QWidget):
         hash_string, status = request_result
 
         if status == constants.TelemetryStatus.SUCCESS:
-            constants.SM.write("remote_autopilot_param_hash", hash_string.strip().replace('"', ""))
+            new_hash = hash_string.strip().replace('"', "")
+            if new_hash != constants.SM.read_str("remote_autopilot_param_hash"):
+                constants.SM.write("remote_autopilot_param_hash", new_hash)
 
     @Slot()
     def create_new_config(self) -> None:
@@ -415,6 +430,7 @@ class AutopilotConfigManager(QWidget):
                 self.sort_key: Callable[[ConfigWidget], str] = lambda widget: widget.hash_description
 
             if not self.timer.isActive():
+                self._ordered_widgets = []
                 fake_request_result = (list(self.widgets_by_hash.keys()), constants.TelemetryStatus.SUCCESS)
                 self.on_hashes_fetched(fake_request_result)
 

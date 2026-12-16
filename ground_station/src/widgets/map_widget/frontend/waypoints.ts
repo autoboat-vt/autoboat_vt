@@ -93,7 +93,16 @@ export class WaypointManager extends MarkerManager {
         this.focusedWaypoint = null;
     }
 
+    private syncTimeout: ReturnType<typeof setTimeout> | undefined;
+
     protected override afterChange(): void {
-        void this.syncWaypoints(this.waypoints);
+        if (this.syncTimeout !== undefined) {
+            clearTimeout(this.syncTimeout);
+        }
+
+        this.syncTimeout = setTimeout(() => {
+            this.syncTimeout = undefined;
+            void this.syncWaypoints(this.waypoints);
+        }, 50);
     }
 }

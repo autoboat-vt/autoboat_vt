@@ -11,6 +11,10 @@
     margin: 0;
 }
 
+.zoom-scale-row > .map-compass-control {
+    margin-right: 12px;
+}
+
 .zoom-scale-row > .leaflet-control-scale {
     margin-bottom: 4px;
 }

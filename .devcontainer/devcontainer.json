@@ -3,6 +3,7 @@
     "image": "${localEnv:DEVCONTAINER_VARIANT:vtautoboat/development_image_base}",
     "initializeCommand": "bash .devcontainer/initializeCommand.sh",
     "postCreateCommand": "bash .devcontainer/postCreateCommand.sh",
+    "postStartCommand": "bash .devcontainer/postStartCommand.sh",
     "privileged": true,
     "remoteUser": "autoboat_user",
     "containerUser": "autoboat_user",

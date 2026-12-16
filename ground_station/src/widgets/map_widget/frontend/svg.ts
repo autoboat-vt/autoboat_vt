@@ -6,11 +6,12 @@ export class CompassControl extends Control {
     private arrow_svg: SVGElement | null = null;
 
     constructor(options?: L.ControlOptions) {
-        super({ position: "bottomleft", ...options });
+        super({ position: "bottomright", ...options });
     }
 
     override onAdd(_map: LeafletMap): HTMLElement {
-        this.compass_svg = DomUtil.create("div", "leaflet-control");
+        this.compass_svg = DomUtil.create("div", "leaflet-control map-compass-control");
+        this.compass_svg.style.display = "none";
         this.compass_svg.innerHTML = `
         <svg viewBox="0 0 100 100" width="75" height="75">
             <!-- your compass background -->
@@ -35,6 +36,12 @@ export class CompassControl extends Control {
         // rotate around center of SVG (50, 50)
         this.arrow_svg.setAttribute("transform", `rotate(${degrees} 50 50)`);
     }
+
+    setVisible(visible: boolean): void {
+        if (this.compass_svg) {
+            this.compass_svg.style.display = visible ? "" : "none";
+        }
+    }
 }
 
 export class SVGManager {
@@ -49,21 +56,25 @@ export class SVGManager {
     private no_sail_svg: SVGOverlay | null = null;
     private wind_svg: SVGOverlay | null = null;
     private velocity_svg: SVGOverlay | null = null;
-    private compass_control: CompassControl | null = null;
-    private svg_list = [this.no_sail_svg, this.wind_svg, this.velocity_svg, this.compass_control];
+    private readonly compass_control = new CompassControl();
 
     constructor(private readonly map: LeafletMap) {}
+
+    getCompassControl(): CompassControl {
+        return this.compass_control;
+    }
 
     /**
      * Removes all svgs. This is used when debug symbols are turned off.
      */
     removeAllSvgs() {
-        this.svg_list.forEach((svg) => {
-            if (svg) {
-                svg.remove();
-                svg = null;
-            }
-        });
+        this.no_sail_svg?.remove();
+        this.no_sail_svg = null;
+        this.wind_svg?.remove();
+        this.wind_svg = null;
+        this.velocity_svg?.remove();
+        this.velocity_svg = null;
+        this.compass_control.setVisible(false);
     }
 
     /**
@@ -127,12 +138,8 @@ export class SVGManager {
      * Updates the compass svg.
      */
     updateCompassSvg(degree: number): void {
-        if (this.compass_control == null) {
-            this.compass_control = new CompassControl();
-            this.map.addControl(this.compass_control);
-        } else {
-            this.compass_control.setWindDirection(degree);
-        }
+        this.compass_control.setWindDirection(degree);
+        this.compass_control.setVisible(true);
     }
 
     /**

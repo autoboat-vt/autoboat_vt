@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -52,6 +53,7 @@ class LandChecker:
         self._lock = threading.Lock()
         self._ocean: BaseGeometry | None = None
         self._geojson: dict = {"type": "FeatureCollection", "features": []}
+        self._geojson_bytes: bytes = b'{"type":"FeatureCollection","features":[]}'
         self.ready = False
         self._load_error: str | None = None
 
@@ -74,12 +76,16 @@ class LandChecker:
 
             shapely.prepare(geometry)
 
+            geojson = {
+                "type": "FeatureCollection",
+                "features": [{"type": "Feature", "geometry": mapping(geometry), "properties": {}}],
+            }
+            geojson_bytes = json.dumps(geojson, separators=(",", ":")).encode("utf-8")
+
             with self._lock:
                 self._ocean = geometry
-                self._geojson = {
-                    "type": "FeatureCollection",
-                    "features": [{"type": "Feature", "geometry": mapping(geometry), "properties": {}}],
-                }
+                self._geojson = geojson
+                self._geojson_bytes = geojson_bytes
                 self.ready = True
 
             logger.info("Ocean geometry loaded; waypoints on land will be rejected.")
@@ -174,6 +180,22 @@ class LandChecker:
 
         with self._lock:
             return self._geojson
+
+    def geojson_bytes(self) -> bytes:
+        """
+        Get the ocean boundary GeoJSON FeatureCollection serialized as UTF-8 bytes.
+
+        The serialization is done once at load time so repeated HTTP requests do
+        not re-serialize the document.
+
+        Returns
+        -------
+        `bytes`
+            The UTF-8 encoded JSON document. Check :attr:`ready` before serving.
+        """
+
+        with self._lock:
+            return self._geojson_bytes
 
     def is_on_land(self, lat: float, lon: float) -> bool:
         """

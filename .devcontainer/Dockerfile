@@ -27,6 +27,7 @@ RUN groupadd --gid $USER_GID $USERNAME \
     sudo \
     python3-pip \
     cron \
+    dbus \
     usbutils \
     udev \
     nano \
@@ -48,6 +49,7 @@ RUN groupadd --gid $USER_GID $USERNAME \
     libxcb-util1 \
     libxcb-image0 \
     libxcb-keysyms1 \
+    libxcb-cursor0 \
     libxcb-render0 \
     libxcb-render-util0 \
     libxcb-shape0 \
@@ -59,12 +61,14 @@ RUN groupadd --gid $USER_GID $USERNAME \
     libxcb-randr0 \
     libxcb-glx0 \
     libxtst6 \
+    libxkbfile1 \
     libxkbcommon-x11-0 \
     libxrender1 \
     libasound2 \
     docker.io \
     ccache \
     libpulse-mainloop-glib0 \
+    libpipewire-0.3-0 \
     mold \
     libcurl4-openssl-dev \
     nlohmann-json3-dev \

@@ -206,12 +206,10 @@ class MapInterface {
         this.bathymetry_manager = new BathymetryManager(this.map, MapInterface.bathymetryUrl);
         this.land_boundary_manager = new LandBoundaryManager(this.map, MapInterface.landBoundaryUrl);
 
-        // Every control lives in the bottom right corner, so the left edge stays
-        // free for the latitude labels. The scale bar and zoom buttons are added
-        // together by ZoomScaleRowControl so they sit side by side (scale on the
-        // left) instead of stacking, and the measure tool is registered last so
-        // it renders on top of them.
-        new ZoomScaleRowControl().addTo(this.map);
+        // Keep the compass, scale bar, and zoom buttons together at the bottom
+        // right so the left edge stays free for latitude labels. The measure
+        // tool is registered last so it renders on top of them.
+        new ZoomScaleRowControl(this.svg_manager.getCompassControl()).addTo(this.map);
 
         this.measure_manager = new MeasureManager(this.map);
         this.lat_lon_grid_manager = new LatLonGridManager(this.map);
@@ -535,6 +533,20 @@ class MapInterface {
 
     update_compass_svg(degree: number): void {
         this.svg_manager.updateCompassSvg(degree);
+    }
+
+    update_diagnostics_svgs(
+        noSailHTML: string,
+        velocityHTML: string,
+        windHTML: string,
+        size: number,
+        compassDegree: number
+    ): void {
+        const location = this.boat_manager.getLocation();
+        this.svg_manager.updateNoSailSvg(noSailHTML, size, location);
+        this.svg_manager.updateVelocitySvg(velocityHTML, size, location);
+        this.svg_manager.updateWindSvg(windHTML);
+        this.svg_manager.updateCompassSvg(compassDegree);
     }
 
     set_keybinds(bindings: KeybindMap): void {

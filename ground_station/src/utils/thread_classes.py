@@ -59,7 +59,8 @@ class AutopilotThreadRouter:
                     urljoin(
                         misc.get_route("get_current_hash"),
                         str(constants.SM.read_int("telemetry_server_instance_id")),
-                    )
+                    ),
+                    timeout=constants.TELEMETRY_TIMEOUT_SECONDS,
                 ).text
 
                 if not isinstance(data, str):
@@ -104,7 +105,10 @@ class AutopilotThreadRouter:
             """Fetch available default autopilot parameter hashes and emit them."""
 
             try:
-                data = constants.REQ_SESSION.get(misc.get_route("get_all_hashes")).json()
+                data = constants.REQ_SESSION.get(
+                    misc.get_route("get_all_hashes"),
+                    timeout=constants.TELEMETRY_TIMEOUT_SECONDS,
+                ).json()
 
                 if not isinstance(data, list):
                     raise TypeError
@@ -156,7 +160,8 @@ class BoatStatusThreadRouter:
                 instance_id = constants.SM.read_int("telemetry_server_instance_id")
                 try:
                     data = constants.REQ_SESSION.get(
-                        urljoin(misc.get_route("get_boat_status"), str(instance_id))
+                        urljoin(misc.get_route("get_boat_status"), str(instance_id)),
+                        timeout=constants.TELEMETRY_TIMEOUT_SECONDS,
                     ).json()
 
                     if not isinstance(data, dict):
@@ -216,7 +221,10 @@ class InstanceManagerThreadRouter:
             """Fetch instances from the telemetry server and emit them."""
 
             try:
-                data = constants.REQ_SESSION.get(misc.get_route("get_all_instance_info")).json()
+                data = constants.REQ_SESSION.get(
+                    misc.get_route("get_all_instance_info"),
+                    timeout=constants.TELEMETRY_TIMEOUT_SECONDS,
+                ).json()
 
                 if not isinstance(data, list):
                     raise TypeError
@@ -278,7 +286,8 @@ class WaypointThreadRouter:
                     urljoin(
                         misc.get_route("get_waypoints"),
                         str(constants.SM.read_int("telemetry_server_instance_id")),
-                    )
+                    ),
+                    timeout=constants.TELEMETRY_TIMEOUT_SECONDS,
                 ).json()
 
                 if not isinstance(data, list):
@@ -330,7 +339,10 @@ class WaypointThreadRouter:
             """Fetch waypoints from the local server and emit them."""
 
             try:
-                data = constants.REQ_SESSION.get(constants.SM.read_str("waypoints_server_url")).json()
+                data = constants.REQ_SESSION.get(
+                    constants.SM.read_str("waypoints_server_url"),
+                    timeout=constants.TELEMETRY_TIMEOUT_SECONDS,
+                ).json()
 
                 if not isinstance(data, list):
                     raise TypeError
@@ -398,7 +410,8 @@ class ImageThreadRouter:
                     urljoin(
                         misc.get_route("get_current_image"),
                         str(constants.SM.read_int("telemetry_server_instance_id")),
-                    )
+                    ),
+                    timeout=constants.TELEMETRY_TIMEOUT_SECONDS,
                 )
 
                 if response.status_code != 200:

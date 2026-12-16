@@ -54,13 +54,4 @@ cleanup() {
 
 trap 'cleanup' EXIT TERM INT
 
-if wait -n 2>/dev/null; then
-    :
-else
-    while true; do
-        kill -0 "$PYTHON_PID" 2>/dev/null || break
-        sleep 0.5
-    done
-fi
-
-exit 0
+wait "$PYTHON_PID"

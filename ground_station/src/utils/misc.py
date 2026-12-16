@@ -58,6 +58,16 @@ logger = get_logger(__name__)
 T = TypeVar("T")
 
 
+class _RouteCache:
+    """Cache of telemetry server routes keyed by :meth:`StateManager.version`."""
+
+    version: int = -1
+    routes: dict[str, str] | None = None
+
+
+_ROUTE_CACHE = _RouteCache()
+
+
 class IconProtocol(Protocol):
     upload: QIcon
     download: QIcon
@@ -182,10 +192,15 @@ def get_route(route_name: str) -> str:
         If the route name is not found in the telemetry server endpoints.
     """
 
-    endpoints = constants.SM.read_dict("telemetry_server_endpoints")
+    version = constants.SM.version()
+    if _ROUTE_CACHE.routes is None or _ROUTE_CACHE.version != version:
+        endpoints = constants.SM.read_dict("telemetry_server_endpoints")
+        _ROUTE_CACHE.routes = dict(endpoints) if isinstance(endpoints, dict) else {}
+        _ROUTE_CACHE.version = version
 
-    if isinstance(endpoints, dict) and endpoints.get(route_name) is not None:
-        return endpoints[route_name]
+    route = _ROUTE_CACHE.routes.get(route_name)
+    if route is not None:
+        return route
 
     raise ValueError(f"Route name '{route_name}' not found in telemetry server endpoints.")
 

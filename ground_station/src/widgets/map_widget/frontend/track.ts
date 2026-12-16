@@ -1,4 +1,4 @@
-import { type CircleMarker, circleMarker, type Map as LeafletMap } from "leaflet";
+import { type CircleMarker, circleMarker, type LayerGroup, layerGroup, type Map as LeafletMap } from "leaflet";
 import type { LatLngTuple } from "./types";
 
 /**
@@ -33,6 +33,7 @@ const POINT_RADIUS_PX = 3;
  */
 export class TrackManager {
     private readonly maxPoints: number;
+    private readonly group: LayerGroup = layerGroup();
     private readonly points: CircleMarker[] = [];
     private visible = false;
     private lastPoint: LatLngTuple | null = null;
@@ -70,16 +71,14 @@ export class TrackManager {
             fillOpacity: 0.8,
             weight: 1
         });
-        if (this.visible) {
-            marker.addTo(this.map);
-        }
+        this.group.addLayer(marker);
         this.points.push(marker);
         this.lastPoint = candidate;
 
         if (this.points.length > this.maxPoints) {
             const oldest = this.points.shift();
             if (oldest !== undefined) {
-                this.map.removeLayer(oldest);
+                this.group.removeLayer(oldest);
             }
         }
     }
@@ -92,12 +91,10 @@ export class TrackManager {
             return;
         }
         this.visible = visible;
-        for (const point of this.points) {
-            if (visible) {
-                point.addTo(this.map);
-            } else {
-                this.map.removeLayer(point);
-            }
+        if (visible) {
+            this.group.addTo(this.map);
+        } else {
+            this.map.removeLayer(this.group);
         }
     }
 
@@ -112,9 +109,7 @@ export class TrackManager {
      * Clear all recorded history and remove the layer from the map.
      */
     clear(): void {
-        for (const point of this.points) {
-            this.map.removeLayer(point);
-        }
+        this.group.clearLayers();
         this.points.length = 0;
         this.lastPoint = null;
     }

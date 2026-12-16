@@ -25,6 +25,11 @@ echo 'alias python="python3"' >> $AUTOBOAT_USER_HOME/.bashrc
 echo 'alias build="cd /home/ws && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"' >> ~/.bashrc
 echo 'alias build_python="build --packages-ignore-regex .*cpp"' >> ~/.bashrc
 
+# Ensure D-Bus is installed if an image variant omitted it (started on every boot by postStartCommand.sh)
+if ! command -v dbus-daemon >/dev/null 2>&1; then
+    sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus
+fi
+
 # Install all of the pip packages that we may have edited
 # "pip install -e" installs the packages as "editable" which just means that we can make changes in the packages
 # And you don't have to reinstall them, the changes will automatically be visible if you run another script again
