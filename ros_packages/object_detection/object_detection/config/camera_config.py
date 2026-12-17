@@ -16,8 +16,8 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 
-SIZE = 1080
-# SIZE = 720
+# SIZE = 1080
+SIZE = 720
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CameraIntrinsics:

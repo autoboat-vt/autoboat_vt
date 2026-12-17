@@ -1,3 +1,8 @@
+"""
+This is deprecated now that camera_recorder_gstreamer_node works.
+
+This is not updated for changes like camera_config, it's missing quaternion subscriber, etc.
+"""
 import json
 import os
 import re

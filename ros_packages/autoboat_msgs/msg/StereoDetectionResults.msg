@@ -1,6 +1,7 @@
 # This is equivalent to detection results of a single frame.
 # This array is a list of detection results for each frame
-autoboat_msgs/ObjectDetectionFrameResults[] detection_results
+autoboat_msgs/ObjectDetectionResult[] left_results
+autoboat_msgs/ObjectDetectionResult[] right_results
 
 # This is the ntp_timestamp of the frame reaching the muxer
 # https://docs.nvidia.com/metropolis/deepstream/dev-guide/text/DS_NTP_Timestamp.html
@@ -15,6 +16,6 @@ string model_name
 int8 yolo_version
 
 # Threshold used for filtering detections, between 0 and 1. Detections with confidence scores below this threshold are discarded.
-float32 threshold
+float64 threshold
 
 int32 frame_num

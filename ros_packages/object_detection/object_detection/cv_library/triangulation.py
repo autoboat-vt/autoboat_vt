@@ -32,7 +32,7 @@ class ObjectTriangulator:
         results: LocalizationResultsMap = {}
         for bbox in obj_list:
             oid = bbox.object_id
-            bearing = np.arctan((bbox.c_x - self.cam_config.intrinsics.cx) / self.cam_config.intrinsics.fx) + pos.head
+            bearing = np.arctan((bbox.cx - self.cam_config.intrinsics.cx) / self.cam_config.intrinsics.fx) + pos.head
             a_new = np.array([-np.sin(bearing), np.cos(bearing)])
             b_new = np.array([-np.sin(bearing) * pos.x + np.cos(bearing) * pos.y])
             bearing %= np.pi # for use in bearing verification
@@ -78,5 +78,4 @@ class ObjectTriangulator:
     
     def update_parameters(self, new_params: dict[str, int | float]) -> None:
         """Update parameters."""
-        self.params.max_tracks = new_params.get("max_tracks", self.params.max_tracks)
-        self.params.min_baseline = new_params.get("min_baseline", self.params.min_baseline)
+        self.params.update(new_params)

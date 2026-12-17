@@ -40,14 +40,14 @@ class StereoMatcher:
         if (left.class_id != right.class_id):
             return DUMMY_COST
         
-        x_diff = left.c_x - right.c_x
+        x_diff = left.cx - right.cx
 
         if (x_diff < 0 - self.params.buffer_x):
             return DUMMY_COST
         
         x_diff = abs(x_diff)
         
-        y_diff = abs(left.c_y - right.c_y)
+        y_diff = abs(left.cy - right.cy)
         if (y_diff > self.params.buffer_y):
             return DUMMY_COST
         
@@ -67,8 +67,8 @@ class StereoMatcher:
         return (cost_matrix, row_ind, col_ind)
     
     def _calc_pos(self, left_obj: BBox, right_obj: BBox, curr_pos: Pose) -> NDArray[np.float64]:
-        depth = (self.cam_config.intrinsics.fx * self.cam_config.baseline) / (left_obj.c_x - right_obj.c_x)
-        right = (left_obj.c_x - self.cam_config.intrinsics.cx) * depth / self.cam_config.intrinsics.fx
+        depth = (self.cam_config.intrinsics.fx * self.cam_config.baseline) / (left_obj.cx - right_obj.cx)
+        right = (left_obj.cx - self.cam_config.intrinsics.cx) * depth / self.cam_config.intrinsics.fx
         d_x = depth * np.cos(curr_pos.head) + right * np.sin(curr_pos.head)
         d_y = depth * np.sin(curr_pos.head) - right * np.cos(curr_pos.head)
         # maybe we need to calculate elevation? over 1 km the z-coordinate drops 0.1 meters
@@ -76,8 +76,4 @@ class StereoMatcher:
 
     def update_parameters(self, new_params: dict[str, int | float]) -> None:
         """Update parameters."""
-        self.params.w_x = new_params.get("w_x", self.params.w_x)
-        self.params.w_y = new_params.get("w_y", self.params.w_y)
-        self.params.w_h = new_params.get("w_h", self.params.w_h)
-        self.params.buffer_x = new_params.get("buffer_x", self.params.buffer_x)
-        self.params.buffer_y = new_params.get("buffer_y", self.params.buffer_y)
+        self.params.update(new_params)

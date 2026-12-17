@@ -115,9 +115,4 @@ class LocalizationFilter:
 
     def update_parameters(self, new_params: dict[str, int | float]) -> None:
         """Update parameters."""
-        self.params.trust_threshold = new_params.get("trust_threshold", self.params.trust_threshold)
-        self.params.trust_hit = new_params.get("trust_hit", self.params.trust_hit)
-        self.params.trust_miss = new_params.get("trust_miss", self.params.trust_miss)
-        self.params.max_trust = new_params.get("max_trust", self.params.max_trust)
-        self.params.duplicate_threshold = new_params.get("duplicate_threshold", self.params.duplicate_threshold)
-        self.params.mu_ewa = new_params.get("mu_ewa", self.params.mu_ewa)
+        self.params.update(new_params)

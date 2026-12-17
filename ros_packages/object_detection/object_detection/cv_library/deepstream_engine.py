@@ -1,5 +1,6 @@
 # ruff: noqa:E402
 import os
+import sys
 
 import gi
 
@@ -8,8 +9,9 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from threading import Lock
+from typing import Any
 
 import cv2
 import numpy as np
@@ -18,6 +20,8 @@ from cuda.bindings import runtime as cuda_runtime
 from gi.repository import GLib, Gst
 
 from object_detection.config.camera_config import get_camera_config
+
+from .cv_dataclasses import BBox, StereoDetections
 
 os.environ["USE_NEW_NVSTREAMMUX"] = "yes"
 # os.environ['GST_DEBUG'] = "3"
@@ -55,9 +59,9 @@ class DeepStreamEngine:
     DeepStream Python Examples (https://github.com/NVIDIA-AI-IOT/deepstream_python_apps)<br>
     Ultralytics https://www.ultralytics.com/
     """
-    
+
     def __init__(
-      self, detection_callback:Callable[[dict], None],
+      self, detection_callback:Callable[[StereoDetections], None],
       image_callback:Callable[[bytes], None],
       info_callback:Callable[[str], None],
       warn_callback:Callable[[str], None],
@@ -77,8 +81,6 @@ class DeepStreamEngine:
         self.close_callback = close_callback
 
         self.cam_config = get_camera_config()
-        if CAMERA:
-            self.cam_device = self._find_camera()
 
         # DeepStream Initialization
         Gst.init(None)
@@ -102,7 +104,7 @@ class DeepStreamEngine:
                 self.parameters["threshold"] = file_results[2]
 
         self._init_pipeline()
-    
+
     def _init_pipeline(self) -> None:
         self.pipeline = Gst.Pipeline()
 
@@ -112,9 +114,10 @@ class DeepStreamEngine:
         # v4l2-ctl --list-devices
         # v4l2-ctl --device /dev/video0 --list-formats-ext
         if CAMERA:
+            cam_device = self._find_camera()
             source0 = Gst.ElementFactory.make("v4l2src", "usb-cam-0")
-            source0.set_property('device', self.cam_device)
-            self.info_callback(f"Opening camera device {self.cam_config.name} on {self.cam_device}")
+            source0.set_property('device', cam_device)
+            self.info_callback(f"Opening camera device {self.cam_config.name} on {cam_device}")
         else:
             source0 = Gst.ElementFactory.make("videotestsrc", "usb-cam-0")
             source0.set_property('pattern', 18)
@@ -339,101 +342,88 @@ class DeepStreamEngine:
         self.pipeline.set_state(Gst.State.NULL)
         self.loop.quit()
         self.info_callback("Pipeline stopped\n")
-    
+
     def _infer_probe(self, pad: Gst.Pad, info: Gst.PadProbeInfo, u_data: any) -> Gst.PadProbeReturn: # noqa: ARG002
         gst_buffer = info.get_buffer()
         if not gst_buffer:
             self.info_callback("Unable to get GstBuffer")
             return None
 
-        msg = {}
-        msg["detection_results"] = [[], []]
         if INFERENCE:
-            msg["model_name"] = self.parameters["model_name"]
-            msg["threshold"] = self.parameters["threshold"]
-            msg["yolo_version"] = self.yolo_ver
+            model_name = self.parameters["model_name"]
+            threshold = self.parameters["threshold"]
+            yolo_version = self.yolo_ver
         else:
-            msg["model_name"] = "DISABLED"
-            msg["threshold"] = -1.0
-            msg["yolo_version"] = -1
+            model_name = "DISABLED"
+            threshold = -1.0
+            yolo_version = -1
 
-        points_to_rectify = [[], []]
+        pts_l: list[BBox] = []
+        pts_r: list[BBox] = []
+        ntp_timestamp = -1
+        frame_num = -1
 
         # Retrieve batch metadata from the gst_buffer
         # Note that pyds.gst_buffer_get_nvds_batch_meta() expects the
         # C address of gst_buffer as input, which is obtained with hash(gst_buffer)
         batch_meta = pyds.gst_buffer_get_nvds_batch_meta(hash(gst_buffer))
-        l_frame = batch_meta.frame_meta_list
-        while l_frame is not None:
-            # When batch size is only 1, this only iterates once
-            try:
-                # Note that l_frame.data needs a cast to pyds.NvDsFrameMeta
-                # The casting is done by pyds.NvDsFrameMeta.cast()
-                # The casting also keeps ownership of the underlying memory
-                # in the C code, so the Python garbage collector will leave
-                # it alone.
-                frame_meta = pyds.NvDsFrameMeta.cast(l_frame.data)
-            except StopIteration:
-                break
-
-            if frame_meta.source_id not in {0, 1}:
+        for frame_meta in self._iter_glist(batch_meta.frame_meta_list, pyds.NvDsFrameMeta.cast):
+            if (frame_meta.source_id == 0):
+                pts = pts_l
+                if (frame_meta.frame_num % 60 == 0):
+                    current_time = time.time()
+                    fps = 60 / (current_time - self.last_time)
+                    self.last_time = current_time
+                    self.info_callback(f"Frame: {frame_meta.frame_num}, avg FPS: {fps:.2f}")
+            elif (frame_meta.source_id == 1):
+                pts = pts_r
+            else:
                 self.error_callback(f"Unexpected source ID: {frame_meta.source_id}")
+                continue
 
-            msg["ntp_timestamp"] = frame_meta.ntp_timestamp
-            msg["frame_num"] = frame_meta.frame_num
+            ntp_timestamp = frame_meta.ntp_timestamp
+            frame_num = frame_meta.frame_num
 
-            if (frame_meta.source_id == 0 and frame_meta.frame_num % 60 == 0):
-                current_time = time.time()
-                fps = 60 / (current_time - self.last_time)
-                self.last_time = current_time
-                self.info_callback(f"Frame: {frame_meta.frame_num}, avg FPS: {fps:.2f}")
-
-            l_obj = frame_meta.obj_meta_list
-
-            # Iterate through each object in frame
-            while l_obj is not None:
-                try:
-                    # Casting l_obj.data to pyds.NvDsObjectMeta
-                    obj_meta = pyds.NvDsObjectMeta.cast(l_obj.data)
-                except StopIteration:
-                    break
-
-                obj_results = {}
-                obj_results["detector_confidence"] = obj_meta.confidence
-                obj_results["tracker_confidence"] = obj_meta.tracker_confidence
+            for obj_meta in self._iter_glist(frame_meta.obj_meta_list, pyds.NvDsObjectMeta.cast):
                 mid_x = obj_meta.tracker_bbox_info.org_bbox_coords.left + (obj_meta.tracker_bbox_info.org_bbox_coords.width / 2)
                 mid_y = obj_meta.tracker_bbox_info.org_bbox_coords.top + (obj_meta.tracker_bbox_info.org_bbox_coords.height / 2)
-                obj_results["x_position"] = mid_x
-                obj_results["y_position"] = mid_y
-                obj_results["width"] = obj_meta.tracker_bbox_info.org_bbox_coords.width
-                obj_results["height"] = obj_meta.tracker_bbox_info.org_bbox_coords.height
-                obj_results["object_id"] = obj_meta.object_id
-                obj_results["class_id"] = obj_meta.class_id
-                obj_results["obj_label"] = obj_meta.obj_label
-
-                points_to_rectify[frame_meta.source_id].append([mid_x, mid_y])
-                msg["detection_results"][frame_meta.source_id].append(obj_results)
-
+                pts.append(BBox(
+                    cx=mid_x,
+                    cy=mid_y,
+                    width=obj_meta.tracker_bbox_info.org_bbox_coords.width,
+                    height=obj_meta.tracker_bbox_info.org_bbox_coords.height,
+                    object_id=obj_meta.object_id,
+                    class_id=obj_meta.class_id,
+                    class_name=sys.intern(obj_meta.obj_label),
+                    detector_confidence=obj_meta.confidence,
+                    tracker_confidence=obj_meta.tracker_confidence
+                ))
                 obj_meta.text_params.display_text = f"{obj_meta.obj_label} {obj_meta.object_id} {obj_meta.confidence:.2f}."
 
-                try:
-                    l_obj = l_obj.next
-                except StopIteration:
-                    break
-
-            try:
-                l_frame = l_frame.next
-            except StopIteration:
-                break
-
-        rectified_points = self._rectify_points(points_to_rectify[0], points_to_rectify[1])
-        for i in range(len(points_to_rectify)):
-            for j in range(len(points_to_rectify[i])):
-                msg["detection_results"][i][j]["x_position"] = rectified_points[i][j][0]
-                msg["detection_results"][i][j]["y_position"] = rectified_points[i][j][1]
-        self.detection_callback(msg)
+        self.detection_callback(StereoDetections(
+            left_bboxes=pts_l,
+            right_bboxes=pts_r,
+            ntp_timestamp=ntp_timestamp,
+            frame_num=frame_num,
+            model_name=model_name,
+            threshold=threshold,
+            yolo_version=yolo_version
+        ))
 
         return Gst.PadProbeReturn.OK
+
+    def _iter_glist(self, node: Any, cast_fn: Callable[[Any], Any]) -> Iterator[Any]:
+        # Frame meta and object meta are stored as C GLists.
+        # To clean the code up, we can create a generator that goes through the linked list
+        while node is not None:
+            try:
+                yield cast_fn(node.data)
+            except StopIteration:
+                break
+            try:
+                node = node.next
+            except StopIteration:
+                break
 
     def _osd_probe(self, pad: Gst.Pad, info: Gst.PadProbeInfo, user_data: int) -> Gst.PadProbeReturn: # noqa: ARG002
         gst_buffer = info.get_buffer()
@@ -499,20 +489,6 @@ class DeepStreamEngine:
             self.image_callback(image_bytes)
 
         return Gst.PadProbeReturn.OK
-
-    def _rectify_points(self, pts_l: list[list[float]], pts_r: list[list[float]]) -> list[list[list[float]]]:
-        rectified_points = [[], []]
-        if (len(pts_l) != 0):
-            in_l = np.ascontiguousarray(pts_l, dtype=np.float64).reshape(-1, 1, 2)
-            rect_l = cv2.undistortPoints(in_l, self.cam_config.intrinsics.K_L, self.cam_config.intrinsics.D_L,
-                                         R=self.cam_config.intrinsics.R_L, P=self.cam_config.intrinsics.P_L)
-            rectified_points[0] = rect_l.reshape(-1, 2).tolist()
-        if (len(pts_r) != 0):
-            in_r = np.ascontiguousarray(pts_r, dtype=np.float64).reshape(-1, 1, 2)
-            rect_r = cv2.undistortPoints(in_r, self.cam_config.intrinsics.K_R, self.cam_config.intrinsics.D_R,
-                                            R=self.cam_config.intrinsics.R_R, P=self.cam_config.intrinsics.P_R)
-            rectified_points[1] = rect_r.reshape(-1, 2).tolist()
-        return rectified_points
 
     def _find_camera(self) -> str:
         """

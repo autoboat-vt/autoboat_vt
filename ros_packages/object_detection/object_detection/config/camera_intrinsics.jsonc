@@ -1,4 +1,7 @@
-// These values came from running get_camera_information() with the ZED SDK
+/**
+ * These values came from running get_camera_information() with the ZED SDK
+ * No file actually reads this, it's just for information
+ */
 {
     "1080p": {
         "metadata": {

@@ -1,18 +1,16 @@
-# ruff: noqa:I001 E402
+# ruff: noqa:E402
 import gi
 
 gi.require_version('Gst', '1.0')
-from gi.repository import GLib, Gst
-
 import json
 import os
 import re
 import shutil
 import subprocess
-import time
 import threading
+import time
 
-import yaml
+from gi.repository import GLib, Gst
 
 import rclpy
 from rclpy.node import Node
@@ -20,9 +18,10 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Float32
 
+from .config.camera_config import get_camera_config
+
 IS_DEV_CONTAINER = re.search("/home/ws", os.getcwd()) is not None
 PATH_TO_PKG_DIR = "/home/ws/ros_packages" if IS_DEV_CONTAINER else f"{os.path.expanduser('~')}/autoboat_vt/ros_packages"
-CAMERA_CONFIG = f"{PATH_TO_PKG_DIR}/object_detection/object_detection/config/camera_config.yaml"
 
 class CamCorderNode(Node):
     def __init__(self) -> None:
@@ -42,8 +41,7 @@ class CamCorderNode(Node):
         self.run_dir = f"./frame_logs/run{count}/frames/"
         os.makedirs(self.run_dir, exist_ok=True)
 
-        self.cam_list = self._read_camera_config()
-        self.cam_list[0]["device"] = self._find_camera()
+        self.cam_config = get_camera_config()
 
         # Gstreamer Initialization
         Gst.init(None)
@@ -83,25 +81,26 @@ class CamCorderNode(Node):
     
     def _init_pipeline(self) -> None:
         self.pipeline = Gst.Pipeline()
-        
+
+        cam_device = self._find_camera()
         source0 = Gst.ElementFactory.make('v4l2src', 'usb-cam-0')
-        source0.set_property('device', self.cam_list[0]["device"])
-        self.get_logger().info(f"Opening camera device {self.cam_list[0]['name']} on {self.cam_list[0]['device']}")
+        source0.set_property('device', cam_device)
+        self.get_logger().info(f"Opening camera device {self.cam_config.name} on {cam_device} at ")
 
         caps_source0 = Gst.ElementFactory.make('capsfilter', 'source0-caps')
         caps_source0.set_property('caps', Gst.Caps.from_string(f'video/x-raw,'
-                                                               f'width={self.cam_list[0]["width"]},'
-                                                               f'height={self.cam_list[0]["height"]},'
-                                                               f'format={self.cam_list[0]["gst_format"]},'
-                                                               f'framerate={self.cam_list[0]["framerate_n"]}/'
-                                                               f'{self.cam_list[0]["framerate_d"]}'
+                                                               f'width={self.cam_config.width},'
+                                                               f'height={self.cam_config.height},'
+                                                               f'format={self.cam_config.gst_format},'
+                                                               f'framerate={self.cam_config.framerate_n}/'
+                                                               f'{self.cam_config.framerate_d}'
                                                                ))
+        self.get_logger().info(f"Resolution set to {self.cam_config.width}x{self.cam_config.height}")
 
         videoconvert = Gst.ElementFactory.make('videoconvert', 'videoconvert')
 
         nvvideoconvert = Gst.ElementFactory.make('nvvideoconvert', 'nvvideoconvert')
 
-        # TODO: Needs testing on Jetson
         caps_nvvidconv = Gst.ElementFactory.make('capsfilter', 'caps_nvvidconv')
         caps_nvvidconv.set_property('caps',
                                     Gst.Caps.from_string('video/x-raw(memory:NVMM), format=NV12'))
@@ -191,11 +190,7 @@ class CamCorderNode(Node):
 
         return Gst.PadProbeReturn.OK
 
-    def _read_camera_config(self) -> dict:
-        with open(CAMERA_CONFIG, 'r') as file:
-            return yaml.safe_load(file)
-    
-    def _find_camera(self, cam_id: int = 0) -> str:
+    def _find_camera(self) -> str:
         """
         This is just a way to figure out which /dev/video* is the camera<br>
         The camera outputs on 3 devices<br>
@@ -208,8 +203,8 @@ class CamCorderNode(Node):
             str: The /dev/video* device path.
         """
 
-        cam_format = self.cam_list[cam_id]["v4l2_format"]
-        cam_name = self.cam_list[cam_id]["name"]
+        cam_format = self.cam_config.v4l2_format
+        cam_name = self.cam_config.name
         ls = shutil.which("ls")
         cat = shutil.which("cat")
         v4l2_ctl = shutil.which("v4l2-ctl")
@@ -239,7 +234,7 @@ class CamCorderNode(Node):
         with self.pos_lock:
             self.position["lat"] = msg.latitude
             self.position["lon"] = msg.longitude
-    
+
     def _heading_callback(self, msg: Float32) -> None:
         with self.pos_lock:
             self.position["head"] = msg.data

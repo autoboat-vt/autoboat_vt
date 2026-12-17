@@ -2,6 +2,7 @@ import json
 import os
 import re
 from copy import copy
+from dataclasses import replace
 from threading import Lock
 
 import numpy as np
@@ -16,17 +17,16 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Bool, Float32, String
 
-from autoboat_msgs.msg import LocalizationResults, LocalizedObject, ObjectDetectionResultsList
+from autoboat_msgs.msg import LocalizationResults, LocalizedObject, StereoDetectionResults
 from object_detection.config.camera_config import get_camera_config
 
 from .cv_library.cv_dataclasses import (
-    BBox,
     Frustum,
     LocalizationNodeParameters,
     LocalizationResultsMap,
     OriginPose,
     Pose,
-    # StereoDetections,
+    StereoDetections,
 )
 from .cv_library.localization_filter import LocalizationFilter
 from .cv_library.stereo_depth import StereoMatcher
@@ -64,7 +64,7 @@ class LocalizationNode(Node):
                                  qos_profile=qos_profile_sensor_data)
         self.create_subscription(msg_type=Quaternion, topic="/compass_quaternion", callback=self._quat_callback,
                                  qos_profile=qos_profile_sensor_data)
-        self.create_subscription(msg_type=ObjectDetectionResultsList, topic="/object_detection_results_list",
+        self.create_subscription(msg_type=StereoDetectionResults, topic="/stereo_detection_results",
                                  callback=self._object_detection_callback, qos_profile=10)
         self.create_subscription(msg_type=String, topic="/localization_parameters",
                                  callback=self._localization_parameters_callback, qos_profile=10)
@@ -121,42 +121,45 @@ class LocalizationNode(Node):
         new_parameters_json = json.loads(msg.data)
         self._update_parameters(new_parameters_json)
 
-    def _object_detection_callback(self, msg: ObjectDetectionResultsList) -> None:
+    def _object_detection_callback(self, msg: StereoDetectionResults) -> None:
         if self.origin_position is None or not self.valid_heading:
             self.get_logger().warn(f"Position: {self.origin_position is None}\nHeading: {self.valid_heading}")
             return
         with self.position_lock:
             # Copy position data so it doesn't change mid-calculation
             curr_pos = copy(self.current_position)
-        frame_results = msg.detection_results
-        # stereo_objs: StereoDetections = StereoDetections.from_ros(msg)
-        stereo_objs: list[list[BBox]] = []
-        # Use the right frame for stereo only. Use the left as the primary and for triangulation
-        for i in range(len(frame_results)):
-            stereo_objs.append([])
-            obj_list = frame_results[i].detection_results
-            for obj in obj_list:
-                stereo_objs[i].append(BBox.from_ros(obj))
-        stereo_results = self.stereo_matcher.process_stereo(stereo_objs[0], stereo_objs[1], curr_pos)
-        triangulation_results = self.triangulator.triangulate(stereo_objs[0], curr_pos)
+
+        stereo_objs: StereoDetections = StereoDetections.from_ros(msg)
+        rectified_objs = self._rectify_points(stereo_objs)
+        stereo_results = self.stereo_matcher.process_stereo(rectified_objs.left_bboxes, rectified_objs.right_bboxes, curr_pos)
+        triangulation_results = self.triangulator.triangulate(rectified_objs.left_bboxes, curr_pos)
         merged_results = self._merge_triangulation_and_stereo(triangulation_results, stereo_results)
         frustum = self._calc_frustum(curr_pos)
-        filtered_results = self.localization_filter.filter_results(frustum, msg.frame_num, merged_results)
+        filtered_results = self.localization_filter.filter_results(frustum, rectified_objs.frame_num, merged_results)
         self._publish_results(filtered_results)
 
-    def _rectify_points(self, pts_l: list[list[float]], pts_r: list[list[float]]) -> list[list[list[float]]]:
-        rectified_points = [[], []]
+    def _rectify_points(self, stereo_objs: StereoDetections) -> StereoDetections:
+        rectified_pts_l = []
+        rectified_pts_r = []
+        pts_l = [[obj.cx, obj.cy] for obj in stereo_objs.left_bboxes]
+        pts_r = [[obj.cx, obj.cy] for obj in stereo_objs.right_bboxes]
         if (len(pts_l) != 0):
             in_l = np.ascontiguousarray(pts_l, dtype=np.float64).reshape(-1, 1, 2)
             rect_l = undistortPoints(in_l, self.cam_config.intrinsics.K_L, self.cam_config.intrinsics.D_L,
                                             R=self.cam_config.intrinsics.R_L, P=self.cam_config.intrinsics.P_L)
-            rectified_points[0] = rect_l.reshape(-1, 2).tolist()
+            rectified_pts_l = rect_l.reshape(-1, 2).tolist()
         if (len(pts_r) != 0):
             in_r = np.ascontiguousarray(pts_r, dtype=np.float64).reshape(-1, 1, 2)
             rect_r = undistortPoints(in_r, self.cam_config.intrinsics.K_R, self.cam_config.intrinsics.D_R,
                                             R=self.cam_config.intrinsics.R_R, P=self.cam_config.intrinsics.P_R)
-            rectified_points[1] = rect_r.reshape(-1, 2).tolist()
-        return rectified_points
+            rectified_pts_r = rect_r.reshape(-1, 2).tolist()
+
+        return replace(stereo_objs,
+            left_bboxes = [replace(stereo_objs.left_bboxes[i], cx=rectified_pts_l[i][0], cy=rectified_pts_l[i][1])
+                           for i in range(len(rectified_pts_l))],
+            right_bboxes = [replace(stereo_objs.right_bboxes[i], cx=rectified_pts_r[i][0], cy=rectified_pts_r[i][1])
+                            for i in range(len(rectified_pts_r))]
+        )
 
     def _merge_triangulation_and_stereo(self, triangulation_results: LocalizationResultsMap,
                                         stereo_results: LocalizationResultsMap) -> LocalizationResultsMap:
@@ -237,7 +240,7 @@ class LocalizationNode(Node):
 
     def _update_parameters(self, new_params: dict[str, int]) -> None:
         # Maybe implement a param lock so they don't change mid-calculation
-        self.params.stereo_weight = new_params.get("stereo_weight", self.params.stereo_weight)
+        self.params.update(new_params)
         self.triangulator.update_parameters(new_params)
         self.stereo_matcher.update_parameters(new_params)
         self.localization_filter.update_parameters(new_params)

@@ -1,4 +1,4 @@
-# ruff: noqa:I001 E402, F401
+# ruff: noqa:E402 F401
 # The order of imports matters. Moving some of the imports like ROS2 causes a segfault.
 # Some rearranging has been found to work, but for now, just keep it this way.
 # Linter rules regarding import statements have been disabled.
@@ -6,26 +6,22 @@
 import gi
 
 gi.require_version('Gst', '1.0')
-from gi.repository import GLib, Gst
-
 import json
 import os
 import re
-import sys
-import requests
 import threading
 
-import rclpy
+from gi.repository import GLib, Gst
 from jsonc_parser.parser import JsoncParser
+
+import rclpy
 from rclpy.node import Node
+from std_msgs.msg import Bool, String, UInt8MultiArray
 
-# from realsense2_camera_msgs.msg import RGBD
-from std_msgs.msg import String, Bool, Int32, UInt8MultiArray
-from sensor_msgs.msg import Image
-from autoboat_msgs.msg import ObjectDetectionResult, ObjectDetectionFrameResults, ObjectDetectionResultsList
+from autoboat_msgs.msg import StereoDetectionResults
 
+from .cv_library.cv_dataclasses import StereoDetections
 from .cv_library.deepstream_engine import DeepStreamEngine
-# from .cv_library.deepstream_engine_file_src import DeepStreamEngine
 
 IS_DEV_CONTAINER = re.search("/home/ws", os.getcwd()) is not None
 PATH_TO_PKG_DIR = "/home/ws/ros_packages" if IS_DEV_CONTAINER else f"{os.path.expanduser('~')}/autoboat_vt/ros_packages"
@@ -40,7 +36,7 @@ class BuoyDetectionNode(Node):
 
         # ROS2 Initialization
         self.object_detection_results_publisher = self.create_publisher(
-            msg_type=ObjectDetectionResultsList, topic="/object_detection_results_list", qos_profile=10
+            msg_type=StereoDetectionResults, topic="/stereo_detection_results", qos_profile=10
         )
         self.image_publisher = self.create_publisher(msg_type=UInt8MultiArray, topic="/object_detection_image", qos_profile=10)
         self.create_subscription(msg_type=String, topic="/cv_parameters", callback=self._cv_parameters_callback, qos_profile=10)
@@ -89,31 +85,8 @@ class BuoyDetectionNode(Node):
 
         self.vision_engine.update_cv_parameters(new_parameters_json)
 
-    def _publish_detection_results(self, detection_results: dict) -> None:
-        msg = ObjectDetectionResultsList()
-        msg.ntp_timestamp = detection_results["ntp_timestamp"]
-        msg.model_name = detection_results["model_name"]
-        msg.yolo_version = detection_results["yolo_version"]
-        msg.threshold = detection_results["threshold"]
-        msg.frame_num = detection_results["frame_num"]
-        msg.detection_results = []
-        for frame_detections in detection_results["detection_results"]:
-            frame_results = ObjectDetectionFrameResults()
-            frame_results.detection_results = []
-            for detection in frame_detections:
-                detection_msg = ObjectDetectionResult()
-                detection_msg.detector_confidence = detection["detector_confidence"]
-                detection_msg.tracker_confidence = detection["tracker_confidence"]
-                detection_msg.x_position = detection["x_position"]
-                detection_msg.y_position = detection["y_position"]
-                detection_msg.width = detection["width"]
-                detection_msg.height = detection["height"]
-                detection_msg.object_id = detection["object_id"]
-                detection_msg.class_id = detection["class_id"]
-                detection_msg.obj_label = detection["obj_label"]
-                frame_results.detection_results.append(detection_msg)
-            msg.detection_results.append(frame_results)
-        self.object_detection_results_publisher.publish(msg)
+    def _publish_detection_results(self, detection_results: StereoDetections) -> None:
+        self.object_detection_results_publisher.publish(detection_results.to_ros())
 
     def _osd_callback(self, msg: Bool) -> None:
         self.vision_engine.toggle_osd(msg.data)
