@@ -147,7 +147,7 @@ class TelemetryNode(Node):
 
         self.autopilot_parameters_publisher = self.create_publisher(String, "/autopilot_parameters", 10)
         self.sensors_parameters_publisher = self.create_publisher(String, "/sensors_parameters", 10)
-        self.waypoints_list_publisher = self.create_publisher(WaypointList, "/waypoints_list", 10)
+        self.waypoints_list_publisher = self.create_publisher(WaypointList, "/waypoint_list", 10)
         self.obstacles_geojson_publisher = self.create_publisher(String, "/obstacles_geojson", 10)
 
         self.create_subscription(Float32, "/desired_heading", self.desired_heading_callback, 10)

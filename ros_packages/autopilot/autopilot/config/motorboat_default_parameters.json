@@ -4,7 +4,7 @@
         "description": "Refresh rate for the autopilot in seconds."
     },
     "waypoint_accuracy": {
-        "default": 5.0,
+        "default": 15.0,
         "description": "The accuracy required to consider a waypoint reached, in meters."
     },
     "min_rudder_angle": {

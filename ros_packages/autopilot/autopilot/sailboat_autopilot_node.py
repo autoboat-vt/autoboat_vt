@@ -1,4 +1,5 @@
 import json
+import time
 from typing import Any
 
 import numpy as np
@@ -22,7 +23,7 @@ from .autopilot_library.utils.constants import (
     SailboatControlModes,
 )
 from .autopilot_library.utils.position import Position
-from .autopilot_library.utils.utils_function_library import cartesian_vector_to_polar, parse_polygons
+from .autopilot_library.utils.utils_function_library import cartesian_vector_to_polar
 
 
 class SailboatAutopilotNode(Node):
@@ -62,8 +63,8 @@ class SailboatAutopilotNode(Node):
         self.autopilot_refresh_timer = self.create_timer(autopilot_refresh_period, self.update_ros_topics)
 
         self.create_subscription(String, "/autopilot_parameters", self.autopilot_parameters_callback, 10)
-        self.create_subscription(WaypointList, "/waypoints_list", self.waypoints_list_callback, 10)
-        self.create_subscription(String, "/obstacles_geojson", self.obstacles_list_callback, 10)
+        self.create_subscription(WaypointList, "/waypoint_list", self.waypoint_path_callback, 10)
+        # self.create_subscription(String, "/obstacles_geojson", self.obstacles_list_callback, 10)
         self.create_subscription(NavSatFix, "/position", self.position_callback, qos_profile_sensor_data)
         self.create_subscription(Twist, "/velocity", self.velocity_callback, qos_profile_sensor_data)
         self.create_subscription(Float32, "/heading", self.heading_callback, qos_profile_sensor_data)
@@ -230,7 +231,7 @@ class SailboatAutopilotNode(Node):
                 timer_period_sec=(1 / self.autopilot_parameters["autopilot_refresh_rate"]), callback=self.update_ros_topics
             )
 
-    def waypoints_list_callback(self, waypoint_list: WaypointList) -> None:
+    def waypoint_path_callback(self, waypoint_path: WaypointList) -> None:
         """
         Convert the list of ``NavSatFix`` objects (ROS2) to a list of ``Position`` objects,
         which are a custom datatype that has some useful helper methods.
@@ -243,94 +244,23 @@ class SailboatAutopilotNode(Node):
         ``NavSatFix`` message documentation: https://docs.ros2.org/foxy/api/sensor_msgs/msg/NavSatFix.html
         """
 
-        if len(waypoint_list.waypoints) == 0:
-            return
+        if len(waypoint_path.waypoints) == 0:
+            mission_waypoints = None
 
-        mission_waypoints = [
-            Position(longitude=waypoint.longitude, latitude=waypoint.latitude) for waypoint in waypoint_list.waypoints
-        ]
+        else:
 
-        # the telemetry node republishes the same waypoints on a timer, so only replan when
-        # the mission actually changes
-        signature = tuple((position.longitude, position.latitude) for position in mission_waypoints)
-        if signature == self.mission_signature:
-            return
+            mission_waypoints = [
+                Position(longitude=waypoint.longitude, latitude=waypoint.latitude) for waypoint in waypoint_path.waypoints
+            ]
 
-        self.mission_signature = signature
         self.mission_waypoints = mission_waypoints
-
-        self.pending_replan = True
-        self.try_replan()
-
-    def obstacles_list_callback(self, obstacle_geojson: String) -> None:
-        """
-        Callback function that is called whenever there is a new obstacle list message.
-
-        The telemetry server sends a GeoJSON ``FeatureCollection``, so the polygons are
-        extracted with :func:`parse_polygons`, which also flattens ``MultiPolygon``
-        features. Each polygon's exterior ring is converted to ``Position`` objects and
-        stored, then the path is re-planned so the boat avoids the new obstacles.
-
-        Parameters
-        ----------
-        obstacle_geojson
-            A ROS2 message that contains a GeoJSON string with the obstacle polygons.
-        """
-
-        obstacles: list[list[Position]] = [
-            [Position(longitude=longitude, latitude=latitude) for longitude, latitude in polygon.exterior.coords]
-            for polygon in parse_polygons(obstacle_geojson.data)
-        ]
-
-        # the telemetry node republishes the same obstacles on a timer, so only replan
-        # when the obstacle set actually changes
-        if obstacles == self.obstacles:
-            return
-
-        self.obstacles = obstacles
-        self.pending_replan = True
-        self.try_replan()
-
-    def try_replan(self) -> None:
-        """
-        Plans an obstacle-avoiding path through the mission waypoints and hands it to the
-        sailboat autopilot, then publishes it on ``/waypoint_path``.
-
-        Planning is deferred until a position has been received, since the path depends on
-        where the boat currently is. If no path can be found the pending flag is left set so
-        planning is retried as the boat moves or its understanding of the obstacles changes.
-        """
-
-        # if not self.pending_replan or not self.position_received or not self.mission_waypoints:
-        #     return
-
-        planned_path = self.path_planner.plan_route(self.position, self.mission_waypoints, self.obstacles)
-        route_string = " ".join(f"({p.longitude}, {p.latitude})" for p in planned_path)
-        self.get_logger().info(f"planned path: {route_string}")
-
-        if not planned_path:
-            self.get_logger().warning("no path through the mission waypoints could be found")
-            return
-
-        self.pending_replan = False
-
         self.sailboat_autopilot.reset()
-        self.sailboat_autopilot.update_waypoints_list(planned_path)
+        self.sailboat_autopilot.update_waypoints_list(mission_waypoints)
+        
 
-        planned_navsatfixes = [
-            NavSatFix(longitude=position.longitude, latitude=position.latitude) for position in planned_path
-        ]
-        self.planned_path_publisher.publish(WaypointList(waypoints=planned_navsatfixes))
 
-    def position_callback(self, position: NavSatFix) -> None:
-        """A callback function to get the current position of the boat."""
-        self.position = Position(longitude=position.longitude, latitude=position.latitude)
-        self.position_received = True
+    
 
-        # planning needs a position, so a request that arrived before the first GPS fix is
-        # fulfilled here as soon as one is available
-        if self.pending_replan:
-            self.try_replan()
 
     def velocity_callback(self, global_velocity: Twist) -> None:
         """A callback function to get the current velocity and speed of the boat."""
@@ -361,7 +291,11 @@ class SailboatAutopilotNode(Node):
             self.sailboat_control_mode = SailboatControlModes.WAYPOINT_MISSION
             self.heading_entered_emergency_stop_in = None
 
-
+    def position_callback(self, position: NavSatFix) -> None:
+            """A callback function to get the current position of the boat."""
+            self.position = Position(longitude=position.longitude, latitude=position.latitude)
+            self.last_gps_position_received_time = time.time()
+            self.position_received = True
 
 
 
