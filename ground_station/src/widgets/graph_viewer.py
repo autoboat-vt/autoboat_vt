@@ -40,7 +40,7 @@ class GraphViewer(QWidget):
         super().__init__()
         self.plots: list[PlotItem] = []
 
-        self.important_keys: list[str] = ["speed", "distance_to_next_waypoint", "desired_heading", "heading", "true_wind_speed"]
+        self.important_keys: list[str] = ["speed", "heading", "distance_to_next_waypoint"]
         self.available_keys: list[str] = []
 
         self.history_length: int = 200
