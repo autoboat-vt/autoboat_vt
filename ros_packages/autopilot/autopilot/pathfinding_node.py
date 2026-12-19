@@ -12,7 +12,7 @@ from .autopilot_library.path_planner import PathPlanner
 from .autopilot_library.utils.position import Position
 from .autopilot_library.utils.utils_function_library import parse_polygons
 
-ENABLED = True
+ENABLED = False
 
 
 class PathfindingNode(Node):
@@ -31,17 +31,6 @@ class PathfindingNode(Node):
 
         # default values
         self.position = Position(longitude=0.0,latitude=0.0)
-
-
-
-       
-        
-
-
-
-
-
-
 
         # pathfinding state: the user's mission waypoints, the obstacles to avoid, and
         # the planner that turns them into an obstacle-avoiding path for the autopilot
