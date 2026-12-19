@@ -9,6 +9,8 @@ import {
 } from "leaflet";
 import "leaflet/dist/leaflet.css";
 import "leaflet-rotatedmarker";
+import "leaflet-draw";
+import "leaflet-draw/dist/leaflet.draw.css";
 import "./styles/lat_lon_grid.css";
 import "./styles/measure.css";
 import "./styles/zoom_scale_row.css";
@@ -18,6 +20,8 @@ import { BoatManager } from "./boat";
 import { BuoyManager } from "./buoys";
 import { KeybindHandler, type KeybindMap } from "./keybinds";
 import { LandBoundaryManager } from "./land_boundary";
+import { ObstacleManager } from "./obstacles";
+import { PlannedPathManager } from "./planned_path";
 import { LatLonGridManager } from "./lat_lon_grid";
 import { MeasureManager } from "./measure";
 import { SVGManager } from "./svg";
@@ -55,14 +59,15 @@ class MapInterface {
     static readonly checkLandUrl = `http://localhost:${import.meta.env.MAP_CALLBACK_PORT ?? "8001"}/check_land`;
     static readonly bathymetryUrl = `http://localhost:${import.meta.env.MAP_CALLBACK_PORT ?? "8001"}/bathymetry`;
     static readonly landBoundaryUrl = `http://localhost:${import.meta.env.MAP_CALLBACK_PORT ?? "8001"}/land_boundary`;
+    static readonly obstaclesUrl = `http://localhost:${import.meta.env.MAP_CALLBACK_PORT ?? "8001"}/obstacles`;
+
+    lastFocusedTimestamp = 0;
+    private waypointHistory: { type: "add" | "remove"; waypoint: LatLngTuple; color?: string }[] = [];
 
     // MapTiler keys, tried in order. A revoked or over-quota key still answers
     // with a valid (error) tile image instead of failing the request, so the map
     // would silently go blank; instead the next key is used.
     static readonly mapTilerKeys = ["21bF5koC68eFHXyf2U6o", "cgMC3WGf9i7Di4lU79UT"];
-
-    lastFocusedTimestamp = 0;
-    private waypointHistory: { type: "add" | "remove"; waypoint: LatLngTuple; color?: string }[] = [];
 
     /**
      * Waypoint adds awaiting a log line. `add_waypoint` is called once per
@@ -83,6 +88,8 @@ class MapInterface {
     readonly track_manager: TrackManager;
     readonly bathymetry_manager: BathymetryManager;
     readonly land_boundary_manager: LandBoundaryManager;
+    readonly obstacle_manager: ObstacleManager;
+    readonly planned_path_manager: PlannedPathManager;
     readonly measure_manager: MeasureManager;
     readonly lat_lon_grid_manager: LatLonGridManager;
 
@@ -205,6 +212,8 @@ class MapInterface {
         this.track_manager = new TrackManager(this.map);
         this.bathymetry_manager = new BathymetryManager(this.map, MapInterface.bathymetryUrl);
         this.land_boundary_manager = new LandBoundaryManager(this.map, MapInterface.landBoundaryUrl);
+        this.obstacle_manager = new ObstacleManager(this.map, this.syncObstacles.bind(this));
+        this.planned_path_manager = new PlannedPathManager(this.map);
 
         // Keep the compass, scale bar, and zoom buttons together at the bottom
         // right so the left edge stays free for latitude labels. The measure
@@ -246,7 +255,10 @@ class MapInterface {
 
         // contextmenu is right click
         this.map.on("contextmenu", (event: LeafletMouseEvent) => {
-            if (this.measure_manager.isMeasuring()) {
+            // while the obstacle draw/edit control is active, right-clicks belong to
+            // polygon editing and must never delete waypoints (mirrors the left-click
+            // guard in handleMapClick). The obstacle manager handles them instead.
+            if (this.obstacle_manager.isDrawEnabled() || this.measure_manager.isMeasuring()) {
                 return;
             }
 
@@ -278,6 +290,9 @@ class MapInterface {
      * user chose to add the waypoint anyway.
      */
     async handleMapClick(lat: number, lon: number): Promise<void> {
+        if (this.obstacle_manager.isDrawEnabled()) {
+            return;
+        }
         console.info(`Map click at ${lat.toFixed(5)}, ${lon.toFixed(5)}`);
 
         if (!(await this.shouldAddWaypoint(lat, lon))) {
@@ -331,6 +346,28 @@ class MapInterface {
             }
         } catch (error) {
             console.error(`Error syncing ${snapshot.length} waypoints:`, error);
+        }
+    }
+
+    /**
+     * Syncs the drawn obstacle polygons with the backend callback server.
+     *
+     * The obstacles are sent as a GeoJSON ``FeatureCollection`` string, the same shape the
+     * Python side forwards to the telemetry server.
+     */
+    async syncObstacles(featureCollection: object): Promise<void> {
+        try {
+            const response = await fetch(MapInterface.obstaclesUrl, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(featureCollection)
+            });
+
+            if (!response.ok) {
+                console.error("Failed to sync obstacles");
+            }
+        } catch (error) {
+            console.error("Error syncing obstacles:", error);
         }
     }
 
@@ -447,6 +484,10 @@ class MapInterface {
     }
 
     undo_last_waypoint(): void {
+        if (this.obstacle_manager.isDrawEnabled()) {
+            return;
+        }
+
         const op = this.waypointHistory.pop();
         if (!op) {
             console.info("Nothing to undo");
@@ -498,6 +539,34 @@ class MapInterface {
     set_land_boundary_visible(visible: boolean): void {
         console.info(`Land boundary layer ${visible ? "enabled" : "disabled"}`);
         void this.land_boundary_manager.setVisible(visible);
+    }
+
+    set_obstacles_visible(visible: boolean): void {
+        this.obstacle_manager.setVisible(visible);
+    }
+
+    set_obstacle_draw_enabled(enabled: boolean): void {
+        this.obstacle_manager.setDrawEnabled(enabled);
+    }
+
+    load_obstacles_geojson(geojsonString: string): void {
+        this.obstacle_manager.loadGeoJSONString(geojsonString);
+    }
+
+    clear_obstacles(): void {
+        this.obstacle_manager.clear();
+    }
+
+    set_planned_path(points: LatLngTuple[]): void {
+        this.planned_path_manager.setPath(points);
+    }
+
+    clear_planned_path(): void {
+        this.planned_path_manager.clear();
+    }
+
+    set_planned_path_visible(visible: boolean): void {
+        this.planned_path_manager.setVisible(visible);
     }
 
     toggle_measure(): void {
@@ -576,7 +645,14 @@ class MapInterface {
         // Methods that are internal to the TS side (introspection, event
         // handlers, TS->Python callbacks) and are not part of the Python->JS
         // API surface. Excluding them here keeps MapBridge.verify_api quiet.
-        const exclude = new Set(["getApi", "handleMapClick", "handleMapMove", "shouldAddWaypoint", "syncWaypoints"]);
+        const exclude = new Set([
+            "getApi",
+            "handleMapClick",
+            "handleMapMove",
+            "shouldAddWaypoint",
+            "syncWaypoints",
+            "syncObstacles"
+        ]);
 
         const proto = Object.getPrototypeOf(this) as object;
         for (const name of Object.getOwnPropertyNames(proto)) {

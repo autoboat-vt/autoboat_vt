@@ -1,7 +1,13 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
 import geopy.distance
 import numpy as np
 import numpy.typing as npt
 import pyproj
+from shapely.geometry import MultiPolygon, Polygon, shape
 
 from .position import Position
 
@@ -83,8 +89,13 @@ def get_angle_between_vectors(vector1: npt.NDArray[np.float64], vector2: npt.NDA
         The smallest angle between the two vectors in degrees.
     """
 
-    vector1_normalized = vector1 / np.linalg.norm(vector1)
-    vector2_normalized = vector2 / np.linalg.norm(vector2)
+    norm1 = np.linalg.norm(vector1)
+    norm2 = np.linalg.norm(vector2)
+    if norm1 == 0.0 or norm2 == 0.0:
+        return 0.0
+
+    vector1_normalized = vector1 / norm1
+    vector2_normalized = vector2 / norm2
 
     return np.rad2deg(np.arccos(np.clip(np.dot(vector1_normalized, vector2_normalized), -1, 1)))
 
@@ -290,7 +301,11 @@ def does_line_violate_no_sail_zone(
     """
 
     displacement = np.asarray(destination_position, dtype=np.float64) - np.asarray(current_position, dtype=np.float64)
-    normalized_displacement = displacement / np.linalg.norm(displacement)
+    norm = np.linalg.norm(displacement)
+    if norm == 0.0:
+        return False
+
+    normalized_displacement = displacement / norm
 
     # The upwind angle is opposite to the wind angle (e.g., wind at 0° means upwind at 180°)
     global_true_upwind_radians: float = np.deg2rad((global_true_wind_angle + 180) % 360)
@@ -376,6 +391,47 @@ def does_line_segment_intersect_circle(
 
     return (0 <= t1 <= 1) or (0 <= t2 <= 1)
 
+def parse_polygons(geojson: str | dict[str, Any]) -> list[Polygon]:
+    """
+    Extracts the polygon obstacles described by a GeoJSON document.
+
+    Parameters
+    ----------
+    geojson
+        The GeoJSON document, given either as a JSON string or as an
+        already-parsed ``dict``.
+
+    Returns
+    -------
+    `list[Polygon]`
+        The polygons described by the document. ``Polygon`` features are
+        returned directly, ``MultiPolygon`` features are flattened into their
+        individual polygons, and any other geometry type is ignored.
+    """
+
+    document = geojson if isinstance(geojson, dict) else json.loads(geojson)
+
+    # a FeatureCollection holds many features, a bare Feature holds just one
+    if document.get("type") == "FeatureCollection":
+        features = document.get("features", [])
+    elif document.get("type") == "Feature":
+        features = [document]
+    else:
+        features = []
+
+    polygons: list[Polygon] = []
+    for feature in features:
+        geometry = feature.get("geometry")
+        if geometry is None:
+            continue
+
+        parsed = shape(geometry)
+        if isinstance(parsed, Polygon):
+            polygons.append(parsed)
+        elif isinstance(parsed, MultiPolygon):
+            polygons.extend(parsed.geoms)
+
+    return polygons
 
 
 # def main():

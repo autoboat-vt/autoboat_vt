@@ -6,13 +6,13 @@ import numpy as np
 import numpy.typing as npt
 
 import rclpy
-from geometry_msgs.msg import Twist
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import NavSatFix
-from std_msgs.msg import Bool, Float32, Int32, String
 
 from autoboat_msgs.msg import RCData, VESCControlData, WaypointList
+from geometry_msgs.msg import Twist
+from sensor_msgs.msg import NavSatFix
+from std_msgs.msg import Bool, Float32, Int32, String
 
 from .autopilot_library.motorboat_autopilot import MotorboatAutopilot
 from .autopilot_library.utils.constants import (
@@ -55,7 +55,6 @@ class MotorboatAutopilotNode(Node):
         for param in self.raw_autopilot_parameters:
             self.autopilot_parameters[param] = self.raw_autopilot_parameters[param]["default"]
 
-
         self.motorboat_autopilot = MotorboatAutopilot(parameters=self.autopilot_parameters, logger=self.get_logger())
 
         # Initialize ROS2 subscriptions, publishers, and timers
@@ -63,8 +62,10 @@ class MotorboatAutopilotNode(Node):
         self.autopilot_refresh_timer = self.create_timer(autopilot_refresh_period, self.update_ros_topics)
 
         self.create_subscription(String, "/autopilot_parameters", self.autopilot_parameters_callback, 10)
-        self.create_subscription(WaypointList, "/waypoints_list", self.waypoints_list_callback, 10)
+
+        self.create_subscription(WaypointList, "/waypoint_path", self.waypoint_path_callback, 10)
         self.create_subscription(Bool, "/waypoints_is_empty", self.is_waypoints_list_empty_callback, 10)
+
         self.create_subscription(NavSatFix, "/position", self.position_callback, qos_profile_sensor_data)
         self.create_subscription(Twist, "/velocity", self.velocity_callback, qos_profile_sensor_data)
         self.create_subscription(Float32, "/heading", self.heading_callback, qos_profile_sensor_data)
@@ -74,6 +75,7 @@ class MotorboatAutopilotNode(Node):
         self.current_waypoint_index_publisher = self.create_publisher(Int32, "/current_waypoint_index", 10)
         self.boat_control_mode_publisher = self.create_publisher(String, "/boat_control_mode", qos_profile_sensor_data)
         self.desired_heading_publisher = self.create_publisher(Float32, "/desired_heading", 10)
+        
 
         self.should_propeller_motor_be_powered_publisher = self.create_publisher(Bool, "/should_propeller_motor_be_powered", 10)
         self.propeller_motor_control_struct_publisher = self.create_publisher(
@@ -83,16 +85,15 @@ class MotorboatAutopilotNode(Node):
         self.desired_rudder_angle_publisher = self.create_publisher(Float32, "/desired_rudder_angle", 10)
         self.zero_rudder_encoder_publisher = self.create_publisher(Bool, "/zero_rudder_encoder", 10)
 
-
-
-
-
         # default values
         self.position = Position(longitude=0.0,latitude=0.0)
         self.velocity: npt.NDArray[np.float64] = np.zeros(2, dtype=np.float64)
         self.speed = 0.0
         self.heading = 0.0
         self.rudder_angle = 0.0
+
+        self.mission_waypoints = []
+        
 
         self.motorboat_control_mode = MotorboatControlModes.WAYPOINT_MISSION
         self.propeller_motor_control_mode = PropellerMotorControlMode.RPM
@@ -239,33 +240,36 @@ class MotorboatAutopilotNode(Node):
                 1 / self.autopilot_parameters["autopilot_refresh_rate"], self.update_ros_topics
             )
 
-    def waypoints_list_callback(self, waypoint_list: WaypointList) -> None:
+
+    def waypoint_path_callback(self, waypoint_path: WaypointList) -> None:
         """
         Callback function that is called whenever there is a new waypoint list message.
         Converts the list of ROS2 :class:`NavSatFix` objects to a list of :class:`Position` objects,
         which are a custom datatype that has some useful helper methods.
 
-        Does not directly set the waypoints in the motorboat autopilot object,
-        instead it calls :meth:`update_waypoints_list` of the motorboat autopilot object.
+        The waypoints are stored as the mission and an obstacle avoiding path is planned
+        through them, which is what is actually handed to the motorboat autopilot.
 
         Parameters
         ----------
-        waypoint_list
-            A ROS2 message that contains a list of waypoints as :class:`NavSatFix` objects.
+        waypoint_path
+            A ROS2 message that contains a list of waypoints as ``NavSatFix`` objects.
         """
 
-        if len(waypoint_list.waypoints) == 0:
-            return
+        if len(waypoint_path.waypoints) == 0:
+            mission_waypoints = None
 
+        else:
+            
+
+            mission_waypoints = [
+                Position(longitude=waypoint.longitude, latitude=waypoint.latitude) for waypoint in waypoint_path.waypoints
+            ]
+        
+        self.mission_waypoints = mission_waypoints
         self.motorboat_autopilot.reset()
-
-        waypoint_navsatfixes: list[NavSatFix] = waypoint_list.waypoints
-
-        waypoint_positions: list[Position] = []
-        for waypoint in waypoint_navsatfixes:
-            waypoint_positions.append(Position(longitude=waypoint.longitude, latitude=waypoint.latitude))
-
-        self.motorboat_autopilot.update_waypoints_list(waypoint_positions)
+        self.motorboat_autopilot.update_waypoints_list(mission_waypoints)
+        
 
     def is_waypoints_list_empty_callback(self, is_empty: Bool) -> None:
         """
@@ -290,6 +294,9 @@ class MotorboatAutopilotNode(Node):
         """A callback function to get the current position of the boat."""
         self.position = Position(longitude=position.longitude, latitude=position.latitude)
         self.last_gps_position_received_time = time.time()
+        self.position_received = True
+
+        
 
 
     def velocity_callback(self, velocity: Twist) -> None:
@@ -315,7 +322,7 @@ class MotorboatAutopilotNode(Node):
         if should_emergency_stop.data and self.motorboat_control_mode == MotorboatControlModes.WAYPOINT_MISSION:
             self.motorboat_control_mode = MotorboatControlModes.EMERGENCY_STOP
 
-        elif not should_emergency_stop.data:
+        elif not should_emergency_stop.data and self.motorboat_control_mode == MotorboatControlModes.EMERGENCY_STOP:
             self.motorboat_control_mode = MotorboatControlModes.WAYPOINT_MISSION
 
 

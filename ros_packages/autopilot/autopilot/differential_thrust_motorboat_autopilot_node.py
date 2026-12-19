@@ -77,7 +77,7 @@ class DifferentialThrustMotorboatAutopilotNode(Node):
         # decisions. This mirrors the behavior of the original motorboat node but
         # passes the outputs through the differential-thrust controller.
         self.create_subscription(String, "/autopilot_parameters", self.autopilot_parameters_callback, 10)
-        self.create_subscription(WaypointList, "/waypoints_list", self.waypoints_list_callback, 10)
+        self.create_subscription(WaypointList, "/waypoint_list", self.waypoints_list_callback, 10)
         self.create_subscription(NavSatFix, "/position", self.position_callback, qos_profile_sensor_data)
         self.create_subscription(Twist, "/velocity", self.velocity_callback, qos_profile_sensor_data)
         self.create_subscription(Float32, "/heading", self.heading_callback, qos_profile_sensor_data)

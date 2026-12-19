@@ -120,15 +120,10 @@ void CustomLiftDrag::PreUpdate(const gz::sim::UpdateInfo &_info,
   gz::math::Vector3d dragDir = -velInLDPlane.Normalized();
   gz::math::Vector3d liftDir = -ldNormal.Cross(velInLDPlane).Normalized();
 
-  // Angle of attack
-  double cosAlpha = gz::math::clamp(
-      forwardI.Dot(velInLDPlane) / (forwardI.Length() * velInLDPlane.Length()),
-      -1.0, 1.0);
-
-  double alphaSign = upwardI.Dot(velInLDPlane) /
-                     (upwardI.Length() * velInLDPlane.Length());
-
-  double alpha = (alphaSign >= 0.0) ? acos(cosAlpha) : -acos(cosAlpha);
+  // Angle of attack (atan2 avoids acos precision loss near 0 and +/-pi)
+  double alpha = std::atan2(
+      upwardI.Normalized().Dot(velInLDPlane),
+      forwardI.Normalized().Dot(velInLDPlane));
 
   // Dynamic pressure
   double speedInLDPlane = velInLDPlane.Length();
@@ -142,6 +137,9 @@ void CustomLiftDrag::PreUpdate(const gz::sim::UpdateInfo &_info,
   gz::math::Vector3d lift = cl * q * area_ * liftDir;
   gz::math::Vector3d drag = cd * q * area_ * dragDir;
   gz::math::Vector3d force = lift + drag;
+
+  if (!force.IsFinite() || force.Length() < 1e-4)
+    return;
 
   // RCLCPP_INFO(rclcpp::get_logger("CustomLiftDrag"), "Velocity: %f %f %f", vel.X(), vel.Y(), vel.Z());
   // RCLCPP_INFO(rclcpp::get_logger("CustomLiftDrag"), "VelocityInLDPlane: %f %f %f", velInLDPlane.X(), velInLDPlane.Y(), velInLDPlane.Z());

@@ -1,5 +1,3 @@
-from glob import glob
-
 from setuptools import find_packages, setup
 
 package_name = "autopilot"
@@ -23,8 +21,9 @@ setup(
         'console_scripts': [
             'sailboat_autopilot = autopilot.sailboat_autopilot_node:main',
             'motorboat_autopilot = autopilot.motorboat_autopilot_node:main',
+            'telemetry = autopilot.telemetry_node:main',
+            'pathfinding = autopilot.pathfinding_node:main',
             'differential_thrust_motorboat_autopilot = autopilot.differential_thrust_motorboat_autopilot_node:main',
-            'telemetry = autopilot.telemetry_node:main'
         ],
     },
 )

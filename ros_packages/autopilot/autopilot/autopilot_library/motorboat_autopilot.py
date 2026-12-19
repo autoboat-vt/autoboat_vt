@@ -219,7 +219,6 @@ class MotorboatAutopilot:
 
         if not self.waypoints:
             return 0.0, None
-            raise Exception("Expected route to be loaded into the autopilot. Field self.waypoints was not filled")
 
         desired_position = self.waypoints[self.current_waypoint_index]
         distance_to_desired_position = get_distance_between_positions(current_position, desired_position)
@@ -234,7 +233,9 @@ class MotorboatAutopilot:
             propeller_rpm = 0.0
 
             if len(self.waypoints) <= self.current_waypoint_index + 1: # Has Reached The Final Waypoint
+                completed_count = len(self.waypoints)
                 self.reset()
+                self.current_waypoint_index = completed_count
                 return 0.0, None
 
             self.current_waypoint_index += 1

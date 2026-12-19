@@ -545,7 +545,9 @@ class SailboatAutopilot:
         waypoint_accuracy: float = self.parameters["waypoint_accuracy"]
         if distance_to_desired_position < waypoint_accuracy:
             if len(self.waypoints) <= self.current_waypoint_index + 1:
+                completed_count = len(self.waypoints)
                 self.reset()
+                self.current_waypoint_index = completed_count
                 return None, None, None
 
             self.current_waypoint_index += 1

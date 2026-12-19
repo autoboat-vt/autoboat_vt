@@ -73,4 +73,13 @@ def generate_launch_description():
 
             output='screen'
         ),
+        Node(
+            package='autopilot',
+            executable='pathfinding',
+            name='pathfinding',
+
+            respawn=True,
+            respawn_delay=2.0,
+            output="screen"
+        )
     ])

@@ -37,12 +37,7 @@ from utils.dialog_templates import CoordinateInputDialog, InputDialog, RandomWay
 from utils.syntax_highlighters import JsonHighlighter
 
 from .easter_eggs import PongDialog, SnakeDialog, TetrisDialog
-from .keybind_widget import (
-    KeybindConfigDialog,
-    get_keybind_manager,
-    normalize_key_string,
-    qt_key_event_to_string,
-)
+from .keybind_widget import KeybindConfigDialog, get_keybind_manager, normalize_key_string, qt_key_event_to_string
 from .map_widget import MapOptionsHandler, MapViewerServer
 from .map_widget.land_click_prompt import LAND_CLICK_PROMPT
 
@@ -82,6 +77,19 @@ class GroundStationWidget(QWidget):
         self.waypoints: list[list[float]] = []
         self.num_waypoints: int = 0
 
+
+        # the obstacle polygons drawn on the map, as a GeoJSON FeatureCollection, plus the
+        # planned path fetched from the telemetry server
+        self.obstacles_geojson: dict[str, Any] = {"type": "FeatureCollection", "features": []}
+        self.num_obstacles: int = 0
+        # signature of the last rendered obstacle rings, so an edit (which does not change the
+        # polygon count) still refreshes the table
+        self.obstacle_rings_signature: str = ""
+        self.planned_path: list[list[float]] = []
+
+        # is the obstacle polygon draw/edit control currently enabled?
+        self.obstacle_draw_enabled: bool = False
+
         # rows before this index are marked visited, and the next few rows display an ETA
         self._eta_visited_limit: int = 0
         self._eta_etas: dict[int, str] = {}
@@ -106,8 +114,9 @@ class GroundStationWidget(QWidget):
 
         # region timers
         self.one_ms_timer = misc.copy_qtimer(constants.ONE_MS_TIMER)
+        self.one_second_timer = misc.copy_qtimer(constants.ONE_SECOND_TIMER)
         self.thirty_second_timer = misc.copy_qtimer(constants.THIRTY_SECOND_TIMER)
-        self.timers = [self.one_ms_timer, self.thirty_second_timer]
+        self.timers = [self.one_ms_timer, self.one_second_timer, self.thirty_second_timer]
         # endregion timers
 
         # region define layouts
@@ -129,8 +138,10 @@ class GroundStationWidget(QWidget):
         self.right_layout.setObjectName("right_layout")
         self.right_tab1_layout = QGridLayout()
         self.right_tab2_layout = QGridLayout()
+        self.right_tab3_layout = QGridLayout()
         self.right_tab1 = QWidget()
         self.right_tab2 = QWidget()
+        self.right_tab3 = QWidget()
 
         self.setMaximumWidth(self.left_width + self.middle_width_max + self.right_width)
         # endregion define layouts
@@ -242,11 +253,13 @@ class GroundStationWidget(QWidget):
         self.right_tab1_table.setMinimumWidth(self.right_width - 20)
         self.right_tab1_table.cellClicked.connect(lambda row, _column: self.zoom_to_marker(row, table="waypoints"))
 
+
         # size each column to its widest value so the coordinates are never elided,
         # then let the last column soak up whatever horizontal room is left over
         waypoint_header = self.right_tab1_table.horizontalHeader()
         waypoint_header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         waypoint_header.setStretchLastSection(True)
+
         self.can_send_waypoints = True
         self.send_waypoints_button = misc.pushbutton_maker(
             "Send Waypoints",
@@ -339,8 +352,63 @@ class GroundStationWidget(QWidget):
         self.right_tab2.setLayout(self.right_tab2_layout)
         # endregion tab2: buoy data
 
+        # region tab3: obstacle data
+        self.right_tab3_label = QLabel("Obstacles")
+        self.right_tab3_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.right_tab3_table = QTableWidget()
+        self.right_tab3_table.setMinimumWidth(self.right_width - 20)
+        self.right_tab3_table.cellClicked.connect(lambda row, _column: self.zoom_to_marker(row, table="obstacles"))
+
+        self.can_send_obstacles = True
+        self.send_obstacles_button = misc.pushbutton_maker(
+            "Send Obstacles",
+            self.send_obstacles,
+            constants.ICONS.upload,
+            max_width=self.right_width // 2,
+            min_height=50,
+            is_clickable=self.can_send_obstacles,
+        )
+
+        self.can_pull_obstacles = True
+        self.pull_obstacles_button = misc.pushbutton_maker(
+            "Pull Obstacles",
+            self.pull_obstacles,
+            constants.ICONS.download,
+            max_width=self.right_width // 2,
+            min_height=50,
+            is_clickable=self.can_pull_obstacles,
+        )
+
+        self.can_reset_obstacles = False
+        self.clear_obstacles_button = misc.pushbutton_maker(
+            "Clear Obstacles",
+            self.clear_obstacles,
+            constants.ICONS.delete,
+            max_width=self.right_width // 2,
+            min_height=50,
+        )
+
+        self.can_toggle_obstacle_draw_mode = True
+        self.toggle_obstacle_draw_button = misc.pushbutton_maker(
+            "Toggle Draw Mode",
+            self.toggle_obstacle_draw_mode,
+            constants.ICONS.pencil,
+            max_width=self.right_width // 2,
+            min_height=50,
+        )
+
+        self.right_tab3_layout.addWidget(self.right_tab3_label, 0, 0, 1, 2)
+        self.right_tab3_layout.addWidget(self.right_tab3_table, 1, 0, 1, 2)
+        self.right_tab3_layout.addWidget(self.toggle_obstacle_draw_button, 2, 0)
+        self.right_tab3_layout.addWidget(self.clear_obstacles_button, 2, 1)
+        self.right_tab3_layout.addWidget(self.send_obstacles_button, 3, 0)
+        self.right_tab3_layout.addWidget(self.pull_obstacles_button, 3, 1)
+        self.right_tab3.setLayout(self.right_tab3_layout)
+        # endregion tab3: obstacle data
+
         self.right_layout.addTab(self.right_tab1, "Waypoints")
         self.right_layout.addTab(self.right_tab2, "Buoy Data")
+        self.right_layout.addTab(self.right_tab3, "Obstacles")
         self.right_layout.setFixedWidth(self.right_width)
         self.main_layout.addWidget(self.right_layout, 0, 2)
         # endregion right section
@@ -355,6 +423,14 @@ class GroundStationWidget(QWidget):
         self.remote_waypoint_handler = thread_classes.WaypointThreadRouter.RemoteFetcherThread()
         self.remote_waypoint_handler.response.connect(self.check_telemetry_waypoints)
         self.thirty_second_timer.timeout.connect(self.remote_waypoint_handler_starter)
+
+        self.local_obstacle_handler = thread_classes.ObstacleThreadRouter.LocalFetcherThread()
+        self.local_obstacle_handler.response.connect(self.update_obstacles_display)
+        self.one_ms_timer.timeout.connect(self.local_obstacle_handler_starter)
+
+        self.planned_path_handler = thread_classes.PlannedPathThreadRouter.RemoteFetcherThread()
+        self.planned_path_handler.response.connect(self.update_planned_path_display)
+        self.one_second_timer.timeout.connect(self.planned_path_handler_starter)
 
         for timer in self.timers:
             timer.start()
@@ -687,6 +763,73 @@ class GroundStationWidget(QWidget):
         self.map_bridge.clear_waypoints()
 
     @Slot()
+
+    def send_obstacles(self) -> None:
+        """
+        Send the drawn obstacle polygons to the telemetry server.
+
+        The obstacles are sent as a JSON-encoded GeoJSON string, matching the telemetry
+        server's convention for ``dict`` payloads.
+        """
+
+        try:
+            instance_id = constants.SM.read_int("telemetry_server_instance_id")
+            constants.REQ_SESSION.post(
+                urljoin(misc.get_route("set_obstacles"), str(instance_id)),
+                json=json.dumps(self.obstacles_geojson, separators=(",", ":"), indent=None),
+            )
+
+            logger.info(f"Obstacles sent successfully. Polygons: {self.num_obstacles}")
+
+        except RequestException as e:
+            logger.error(f"Failed to send obstacles: {e}")
+
+    @Slot()
+    def pull_obstacles(self) -> None:
+        """Pull the obstacle polygons from the telemetry server and load them onto the map."""
+
+        try:
+            instance_id = constants.SM.read_int("telemetry_server_instance_id")
+            remote_obstacles = constants.REQ_SESSION.get(
+                urljoin(misc.get_route("get_obstacles"), str(instance_id)),
+            ).json()
+
+            if isinstance(remote_obstacles, dict) and remote_obstacles.get("type") in {"FeatureCollection", "Feature"}:
+                self.obstacles_geojson = remote_obstacles
+                self.map_bridge.load_obstacles_geojson(json.dumps(remote_obstacles, separators=(",", ":")))
+                logger.info("Pulled obstacles from the telemetry server.")
+
+            else:
+                logger.warning("No obstacles found on the server, or they were malformed.")
+
+            self.can_pull_obstacles = False
+            self.pull_obstacles_button.setDisabled(not self.can_pull_obstacles)
+
+        except RequestException as e:
+            logger.error(f"Failed to pull obstacles. Exception: {e}")
+
+    @Slot()
+    def clear_obstacles(self) -> None:
+        """Clear every drawn obstacle polygon from the map."""
+
+        self.can_reset_obstacles = False
+        self.can_pull_obstacles = True
+        self.pull_obstacles_button.setDisabled(not self.can_pull_obstacles)
+        self.map_bridge.clear_obstacles()
+
+    @Slot()
+    def toggle_obstacle_draw_mode(self) -> None:
+        """Toggle the obstacle polygon draw/edit control."""
+
+        self.obstacle_draw_enabled = not self.obstacle_draw_enabled
+        self.toggle_obstacle_draw_button.setText(
+            "Disable Draw Mode" if self.obstacle_draw_enabled else "Enable Draw Mode",
+        )
+
+        self.map_bridge.set_obstacle_draw_enabled(self.obstacle_draw_enabled)
+        logger.info(f"Obstacle draw mode {'enabled' if self.obstacle_draw_enabled else 'disabled'}.")
+
+    @Slot()
     def add_random_waypoints(self) -> None:
         """
         Open a dialog and add randomly placed waypoints near the boat.
@@ -968,6 +1111,10 @@ class GroundStationWidget(QWidget):
             self.map_bridge.set_bathymetry_visible(enabled)
         elif feature == "land_boundary":
             self.map_bridge.set_land_boundary_visible(enabled)
+        elif feature == "obstacles":
+            self.map_bridge.set_obstacles_visible(enabled)
+        elif feature == "planned_path":
+            self.map_bridge.set_planned_path_visible(enabled)
         elif feature == "latlon_grid":
             self.map_bridge.set_latlon_grid_visible(enabled)
 
@@ -1133,12 +1280,216 @@ class GroundStationWidget(QWidget):
             self._refresh_waypoint_eta()
             self.right_tab1_table.resizeRowsToContents()
 
-    def _compute_waypoint_etas(self) -> dict[int, str]:
+
+    @Slot()
+    def local_obstacle_handler_starter(self) -> None:
+        """Starts the local obstacle handler thread."""
+
+        if not self.local_obstacle_handler.isRunning():
+            self.local_obstacle_handler.start()
+
+    @Slot()
+    def planned_path_handler_starter(self) -> None:
+        """Starts the remote planned path handler thread."""
+
+        if not self.planned_path_handler.isRunning():
+            self.planned_path_handler.start()
+
+    @staticmethod
+    def _open_ring(ring: list[list[float]]) -> list[list[float]]:
+        """
+        Removes the duplicated closing vertex from a GeoJSON polygon ring.
+
+        GeoJSON polygon rings repeat the first vertex as the last one in order to
+        close the ring, so a ring with ``N`` distinct vertices has length ``N + 1``.
+        Dropping the repeat gives the true vertex count and stops the duplicate from
+        biasing derived values such as the polygon center.
+        """
+
+        if len(ring) >= 2 and ring[0] == ring[-1]:
+            return ring[:-1]
+
+        return ring
+
+    def _obstacle_polygon_rings(self) -> list[list[list[float]]]:
+        """
+        Extracts the exterior ring of every polygon from the stored obstacle GeoJSON.
+
+        Returns
+        -------
+        `list[list[list[float]]]`
+            One exterior ring per polygon, each a list of ``[longitude, latitude]``
+            vertices with the duplicated GeoJSON closing vertex removed.
+        """
+
+        features: list[dict[str, Any]] = []
+        if self.obstacles_geojson.get("type") == "FeatureCollection":
+            features = self.obstacles_geojson.get("features") or []
+        elif self.obstacles_geojson.get("type") == "Feature":
+            features = [self.obstacles_geojson]
+
+        rings: list[list[list[float]]] = []
+        for feature in features:
+            if not isinstance(feature, dict):
+                continue
+
+            geometry = feature.get("geometry") or {}
+            geometry_type = geometry.get("type")
+            coordinates = geometry.get("coordinates") or []
+
+            if geometry_type == "Polygon" and coordinates:
+                rings.append(self._open_ring(coordinates[0]))
+            elif geometry_type == "MultiPolygon":
+                for polygon in coordinates:
+                    if polygon:
+                        rings.append(self._open_ring(polygon[0]))
+
+        return rings
+
+    @Slot(tuple)
+    def update_obstacles_display(self, request_result: tuple[dict[str, Any], constants.TelemetryStatus]) -> None:
+        """
+        Update the obstacle table with polygons fetched from the local server.
+
+        The map remains the source of truth for the drawn polygons (it syncs them to the
+        local server), so this only refreshes the table and the button states.
+
+        Parameters
+        ----------
+        request_result
+            A tuple containing the obstacle GeoJSON (a ``dict``) and a
+            :class:`TelemetryStatus` enum value indicating the status of the request.
+        """
+
+        obstacles, _ = request_result
+        if not isinstance(obstacles, dict) or not obstacles:
+            return
+
+        self.obstacles_geojson = obstacles
+        rings = self._obstacle_polygon_rings()
+
+        self.num_obstacles = len(rings)
+
+        # rebuild the table whenever the actual geometry changes, not just the polygon count,
+        # so editing an existing shape refreshes its vertex count and center
+        rings_signature = repr(rings)
+        if rings_signature == self.obstacle_rings_signature:
+            return
+
+        self.obstacle_rings_signature = rings_signature
+
+        self.right_tab3_table.clear()
+        self.right_tab3_table.setRowCount(0)
+        self.right_tab3_table.setColumnCount(2)
+        self.right_tab3_table.setHorizontalHeaderLabels(["Vertices", "Center"])
+
+        for ring in rings:
+            if not ring:
+                continue
+
+            latitudes = [vertex[1] for vertex in ring]
+            longitudes = [vertex[0] for vertex in ring]
+            values = [f"{len(ring)}", f"{sum(latitudes) / len(latitudes):.6f}, {sum(longitudes) / len(longitudes):.6f}"]
+
+            self.right_tab3_table.insertRow(self.right_tab3_table.rowCount())
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                self.right_tab3_table.setItem(self.right_tab3_table.rowCount() - 1, column, item)
+
+        self.right_tab3_table.resizeColumnsToContents()
+        self.right_tab3_table.resizeRowsToContents()
+
+    @Slot(int)
+    def zoom_to_obstacle(self, row: int) -> None:
+        """
+        Center the view on the polygon in the given table row.
+
+        Parameters
+        ----------
+        row
+            The row index of the obstacle polygon in the table.
+        """
+
+        rings = self._obstacle_polygon_rings()
+        if row < 0 or row >= len(rings) or not rings[row]:
+            return
+
+        ring = rings[row]
+        center_latitude = sum(vertex[1] for vertex in ring) / len(ring)
+        center_longitude = sum(vertex[0] for vertex in ring) / len(ring)
+        self.map_bridge.focus_map_on_marker(center_latitude, center_longitude)
+
+    @Slot(tuple)
+    def update_planned_path_display(self, request_result: tuple[list[list[float]], constants.TelemetryStatus]) -> None:
+        """
+        Update the planned path overlay with the path fetched from the telemetry server.
+
+        Parameters
+        ----------
+        request_result
+            A tuple containing a list of ``[latitude, longitude]`` points and a
+            :class:`TelemetryStatus` enum value indicating the status of the request.
+        """
+
+        planned_path, _ = request_result
+        self.planned_path = planned_path
+
+        if not planned_path:
+            self.map_bridge.clear_planned_path()
+        else:
+            self.map_bridge.set_planned_path(planned_path)
+
+        self._refresh_waypoint_eta()
+
+    def _match_waypoints_to_planned_path(self) -> list[int] | None:
+        """
+        Map each mission waypoint index in ``self.waypoints`` to its index in
+        ``self.planned_path``.
+
+        Returns ``None`` if no planned path is available or if the planned path
+        does not line up with the current mission waypoints (for example, while
+        an updated path is still in flight from the telemetry server).
+        """
+
+        if not self.waypoints or not self.planned_path or len(self.planned_path) < len(self.waypoints):
+            return None
+
+        mapping: list[int] = []
+        search_start = 0
+        tolerance_m = 2.0
+
+        for waypoint in self.waypoints:
+            if len(waypoint) < 2 or not all(isinstance(coord, (int, float)) for coord in waypoint[:2]):
+                return None
+
+            w_lat, w_lon = float(waypoint[0]), float(waypoint[1])
+            matched_idx: int | None = None
+
+            for path_idx in range(search_start, len(self.planned_path)):
+                point = self.planned_path[path_idx]
+                if len(point) < 2 or not all(isinstance(coord, (int, float)) for coord in point[:2]):
+                    continue
+
+                if misc.haversine_distance_m(w_lat, w_lon, float(point[0]), float(point[1])) <= tolerance_m:
+                    matched_idx = path_idx
+                    break
+
+            if matched_idx is None:
+                return None
+
+            mapping.append(matched_idx)
+            search_start = matched_idx + 1
+
+        return mapping
+
+    def _compute_waypoint_etas(self, mission_to_path: list[int] | None = None) -> dict[int, str]:
         """
         Estimate the time needed to reach the next few waypoints.
 
-        Distances are accumulated along the planned path, starting at the boat's
-        current position and at the waypoint the autopilot is currently targeting.
+        Distances are accumulated along the planned path when available (so
+        obstacle detours are reflected accurately), starting at the boat's
+        current position and at the point the autopilot is currently targeting.
         Only the next :data:`constants.MAX_ETA_WAYPOINTS` waypoints are estimated, and
         the boat's current speed is assumed to stay constant.
 
@@ -1156,21 +1507,51 @@ class GroundStationWidget(QWidget):
         if not all(isinstance(value, (int, float)) for value in (boat_lat, boat_lon, speed)):
             return {}
 
-        speed = float(speed)
-        if speed <= 1e-6:
+        boat_lat, boat_lon, speed = float(boat_lat), float(boat_lon), float(speed)
+        if not (np.isfinite(boat_lat) and np.isfinite(boat_lon) and np.isfinite(speed)) or speed <= 1e-6:
             return {}
 
-        start_index = self.boat_data.get("current_waypoint_index")
-        if not isinstance(start_index, int) or not 0 <= start_index < len(self.waypoints):
-            start_index = 0
-
-        end_index = min(start_index + constants.MAX_ETA_WAYPOINTS, len(self.waypoints))
+        current_index = self.boat_data.get("current_waypoint_index")
+        if not isinstance(current_index, int) or current_index < 0:
+            current_index = 0
 
         etas: dict[int, str] = {}
-        previous_lat, previous_lon = float(boat_lat), float(boat_lon)
+        previous_lat, previous_lon = boat_lat, boat_lon
         cumulative_distance = 0.0
 
-        for row in range(start_index, end_index):
+        if mission_to_path is not None:
+            if current_index >= len(self.planned_path):
+                return {}
+
+            remaining = [
+                (path_idx, row) for row, path_idx in enumerate(mission_to_path) if current_index <= path_idx
+            ][: constants.MAX_ETA_WAYPOINTS]
+            if not remaining:
+                return {}
+
+            target_map = dict(remaining)
+            last_path_idx = remaining[-1][0]
+
+            for path_idx in range(current_index, last_path_idx + 1):
+                point = self.planned_path[path_idx]
+                if len(point) < 2 or not all(isinstance(coord, (int, float)) for coord in point[:2]):
+                    break
+
+                point_lat, point_lon = float(point[0]), float(point[1])
+                cumulative_distance += misc.haversine_distance_m(previous_lat, previous_lon, point_lat, point_lon)
+                previous_lat, previous_lon = point_lat, point_lon
+
+                if path_idx in target_map:
+                    etas[target_map[path_idx]] = misc.format_duration(cumulative_distance / speed)
+
+            return etas
+
+        if current_index >= len(self.waypoints):
+            return {}
+
+        end_index = min(current_index + constants.MAX_ETA_WAYPOINTS, len(self.waypoints))
+
+        for row in range(current_index, end_index):
             waypoint = self.waypoints[row]
             if len(waypoint) < 2 or not all(isinstance(coord, (int, float)) for coord in waypoint[:2]):
                 break
@@ -1195,14 +1576,20 @@ class GroundStationWidget(QWidget):
         if self.right_tab1_table.columnCount() <= 2:
             return
 
-        # the autopilot's current target is the first waypoint it has not reached yet,
-        # so everything before it has been visited
+        # the autopilot's current target is an index into the planned path (which
+        # can include extra obstacle-avoidance points), so map it back to mission
+        # waypoint rows whenever a matching planned path is available
         current_index = self.boat_data.get("current_waypoint_index")
         if not isinstance(current_index, int) or current_index < 0:
             current_index = 0
 
-        new_visited_limit = min(current_index, row_count)
-        new_etas = self._compute_waypoint_etas()
+        mission_to_path = self._match_waypoints_to_planned_path()
+        if mission_to_path is not None:
+            new_visited_limit = min(sum(1 for path_idx in mission_to_path if current_index > path_idx), row_count)
+        else:
+            new_visited_limit = min(current_index, row_count)
+
+        new_etas = self._compute_waypoint_etas(mission_to_path)
         prev_visited_limit = self._eta_visited_limit
         prev_etas = self._eta_etas
 
@@ -1239,6 +1626,7 @@ class GroundStationWidget(QWidget):
 
         self._eta_visited_limit = new_visited_limit
         self._eta_etas = new_etas
+
 
     @Slot(tuple)
     def check_telemetry_waypoints(self, request_result: tuple[list[list[int | float]], constants.TelemetryStatus]) -> None:
@@ -1638,6 +2026,7 @@ class GroundStationWidget(QWidget):
 
             self.start_data_logging_button.setDisabled(False)
             self.stop_data_logging_button.setDisabled(True)
+            self.clear_obstacles()
             self.clear_waypoints()
 
             constants.SM.write("has_telemetry_server_instance_changed", False)

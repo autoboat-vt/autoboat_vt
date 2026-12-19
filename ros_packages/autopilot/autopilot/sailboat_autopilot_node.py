@@ -1,18 +1,20 @@
 import json
+import time
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
 import rclpy
-from geometry_msgs.msg import Twist, Vector3
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+
+from autoboat_msgs.msg import RCData, WaypointList
+from geometry_msgs.msg import Twist, Vector3
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Bool, Float32, Int32, String
 
-from autoboat_msgs.msg import RCData, WaypointList
-
+from .autopilot_library.path_planner import PathPlanner
 from .autopilot_library.sailboat_autopilot import SailboatAutopilot
 from .autopilot_library.utils.constants import (
     CONFIG_DIRECTORY,
@@ -61,8 +63,10 @@ class SailboatAutopilotNode(Node):
         self.autopilot_refresh_timer = self.create_timer(autopilot_refresh_period, self.update_ros_topics)
 
         self.create_subscription(String, "/autopilot_parameters", self.autopilot_parameters_callback, 10)
-        self.create_subscription(WaypointList, "/waypoints_list", self.waypoints_list_callback, 10)
+
+        self.create_subscription(WaypointList, "/waypoint_path", self.waypoint_path_callback, 10)
         self.create_subscription(Bool, "/waypoints_is_empty", self.is_waypoints_list_empty_callback, 10)
+
         self.create_subscription(NavSatFix, "/position", self.position_callback, qos_profile_sensor_data)
         self.create_subscription(Twist, "/velocity", self.velocity_callback, qos_profile_sensor_data)
         self.create_subscription(Float32, "/heading", self.heading_callback, qos_profile_sensor_data)
@@ -86,6 +90,17 @@ class SailboatAutopilotNode(Node):
         self.global_velocity: npt.NDArray[np.float64] = np.zeros(2, dtype=np.float64)
         self.speed: float = 0.0
         self.heading: float = 0.0
+
+        # pathfinding state: the user's mission waypoints, the obstacles to avoid, and
+        # the planner that turns them into an obstacle-avoiding path for the autopilot
+        self.mission_waypoints: list[Position] = []
+        self.obstacles: list[list[Position]] = []
+        self.path_planner = PathPlanner(cell_scale=50)
+        self.position_received = False
+        self.pending_replan = False
+
+        self.mission_signature: tuple[tuple[float, float], ...] = ()
+
         self.apparent_wind_vector: npt.NDArray[np.float64] = np.zeros(2, dtype=np.float64)
         self.apparent_wind_angle: float = 0.0
         self.sail_angle: float = 0.0
@@ -208,12 +223,13 @@ class SailboatAutopilotNode(Node):
             A JSON string that contains the new parameters to set for the autopilot.
         """
 
-        new_parameters_json: dict = json.loads(new_parameters.data)
+        new_parameters_json: dict[str, Any] = json.loads(new_parameters.data)
 
         for new_parameter_name, new_parameter_value in new_parameters_json.items():
             if new_parameter_name not in self.autopilot_parameters:
-                print("WARNING: Attempted to set an autopilot parameter that the autopilot doesn't know")
-                print("If you would like to make a new autopilot parameter, please edit motorboat_default_parameters.json")
+                warn_string = "WARNING: Attempted to set an autopilot parameter that the autopilot doesn't know. "
+                warn_string += "If you would like to make a new autopilot parameter, please edit sailboat_default_parameters.json"
+                self.get_logger().warn(warn_string)
                 continue
 
             self.autopilot_parameters[new_parameter_name] = new_parameter_value
@@ -225,14 +241,11 @@ class SailboatAutopilotNode(Node):
                 1 / self.autopilot_parameters["autopilot_refresh_rate"], self.update_ros_topics
             )
 
-    def waypoints_list_callback(self, waypoint_list: WaypointList) -> None:
+    def waypoint_path_callback(self, waypoint_path: WaypointList) -> None:
         """
         Callback function that is called whenever there is a new waypoint list message.
         Converts the list of ROS2 :class:`NavSatFix` objects to a list of :class:`Position` objects,
         which are a custom datatype that has some useful helper methods.
-
-        Does not directly set the waypoints in the motorboat autopilot object,
-        instead it calls :meth:`update_waypoints_list` of the motorboat autopilot object.
 
         Parameters
         ----------
@@ -240,18 +253,19 @@ class SailboatAutopilotNode(Node):
             A ROS2 message that contains a list of waypoints as :class:`NavSatFix` objects.
         """
 
-        if len(waypoint_list.waypoints) == 0:
-            return
+        if len(waypoint_path.waypoints) == 0:
+            mission_waypoints = None
 
+        else:
+
+            mission_waypoints = [
+                Position(longitude=waypoint.longitude, latitude=waypoint.latitude) for waypoint in waypoint_path.waypoints
+            ]
+
+        self.mission_waypoints = mission_waypoints
         self.sailboat_autopilot.reset()
-
-        waypoint_navsatfixes: list[NavSatFix] = waypoint_list.waypoints
-
-        waypoint_positions: list[Position] = []
-        for waypoint in waypoint_navsatfixes:
-            waypoint_positions.append(Position(longitude=waypoint.longitude, latitude=waypoint.latitude))
-
-        self.sailboat_autopilot.update_waypoints_list(waypoint_positions)
+        self.sailboat_autopilot.update_waypoints_list(mission_waypoints)
+    
 
     def is_waypoints_list_empty_callback(self, is_empty: Bool) -> None:
         """
@@ -271,9 +285,6 @@ class SailboatAutopilotNode(Node):
         if is_empty.data:
             self.sailboat_autopilot.reset()
 
-    def position_callback(self, position: NavSatFix) -> None:
-        """A callback function to get the current position of the boat."""
-        self.position = Position(longitude=position.longitude, latitude=position.latitude)
 
     def velocity_callback(self, global_velocity: Twist) -> None:
         """A callback function to get the current velocity and speed of the boat."""
@@ -301,11 +312,15 @@ class SailboatAutopilotNode(Node):
             self.sailboat_control_mode = SailboatControlModes.EMERGENCY_STOP
             self.heading_entered_emergency_stop_in = self.heading
 
-        elif not should_emergency_stop.data:
+        elif not should_emergency_stop.data and self.sailboat_control_mode == SailboatControlModes.EMERGENCY_STOP:
             self.sailboat_control_mode = SailboatControlModes.WAYPOINT_MISSION
             self.heading_entered_emergency_stop_in = None
 
-
+    def position_callback(self, position: NavSatFix) -> None:
+            """A callback function to get the current position of the boat."""
+            self.position = Position(longitude=position.longitude, latitude=position.latitude)
+            self.last_gps_position_received_time = time.time()
+            self.position_received = True
 
 
 
@@ -324,7 +339,10 @@ class SailboatAutopilotNode(Node):
                 self.heading_entered_emergency_stop_in, self.heading, self.apparent_wind_angle
             )
 
-        elif self.sailboat_control_mode == SailboatControlModes.WAYPOINT_MISSION and self.sailboat_autopilot.waypoints is not None:
+        elif (
+            self.sailboat_control_mode == SailboatControlModes.WAYPOINT_MISSION
+            and self.sailboat_autopilot.waypoints is not None
+        ):
             desired_sail_angle, desired_rudder_angle, desired_heading = self.sailboat_autopilot.run_waypoint_mission_step(
                 self.position, self.global_velocity, self.heading, self.apparent_wind_vector
             )
