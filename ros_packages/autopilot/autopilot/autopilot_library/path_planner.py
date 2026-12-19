@@ -19,7 +19,7 @@ class PathPlanner:
     The planner rasterizes the obstacles and the boat onto a small local grid
     whose cell ``(span, span)`` is the boat, then converts the resulting grid
     path back into GPS ``Position`` objects. The local frame is the same one
-    used by :class:`Position` (``x`` is north, ``y`` is east) and the grid's row
+    used by :class:`Position` (``x`` is east, ``y`` is north) and the grid's row
     axis maps to ``x`` and its column axis to ``y``.
 
     Because the planner can be asked to plan very frequently, it is cheap to
@@ -54,7 +54,7 @@ class PathPlanner:
 
     @staticmethod
     def _to_local(coordinate: Coordinate, reference: Position) -> tuple[float, float]:
-        """Converts a GPS coordinate into the local north/east frame of ``reference``."""
+        """Converts a GPS coordinate into the local east/north frame of ``reference``."""
 
         if isinstance(coordinate, Position):
             position = coordinate
@@ -66,7 +66,7 @@ class PathPlanner:
 
     @staticmethod
     def _to_gps(local_point: tuple[float, float], reference: Position) -> Position:
-        """Converts a local north/east point back into a GPS :class:`Position`."""
+        """Converts a local east/north point back into a GPS :class:`Position`."""
 
         return Position(
             local_x=local_point[0],

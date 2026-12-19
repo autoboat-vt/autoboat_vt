@@ -233,7 +233,9 @@ class MotorboatAutopilot:
             propeller_rpm = 0.0
 
             if len(self.waypoints) <= self.current_waypoint_index + 1: # Has Reached The Final Waypoint
+                completed_count = len(self.waypoints)
                 self.reset()
+                self.current_waypoint_index = completed_count
                 return 0.0, None
 
             self.current_waypoint_index += 1

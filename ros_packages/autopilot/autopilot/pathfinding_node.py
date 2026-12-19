@@ -12,7 +12,7 @@ from .autopilot_library.path_planner import PathPlanner
 from .autopilot_library.utils.position import Position
 from .autopilot_library.utils.utils_function_library import parse_polygons
 
-ENABLED = False
+ENABLED = True
 
 
 class PathfindingNode(Node):
@@ -50,7 +50,7 @@ class PathfindingNode(Node):
         self.path_planner = PathPlanner()
         self.position_received = False
         self.pending_replan = False
-        self.waypoint_list: WaypointList = []
+        self.waypoint_list = WaypointList()
 
 
 
@@ -83,7 +83,7 @@ class PathfindingNode(Node):
         if mission_waypoints:
             self.mission_waypoints = mission_waypoints
             self.pending_replan = True
-            
+
             if (ENABLED):
                 self.try_replan()
 
@@ -92,7 +92,7 @@ class PathfindingNode(Node):
             return
 
 
-        
+
 
 
         elif len(waypoint_list.waypoints) == 0:
@@ -145,9 +145,12 @@ class PathfindingNode(Node):
 
     def position_callback(self, position: NavSatFix) -> None:
         """A callback function to get the current position of the boat."""
+        was_first_fix = not self.position_received
         self.position = Position(longitude=position.longitude, latitude=position.latitude)
         self.last_gps_position_received_time = time.time()
         self.position_received = True
+        if was_first_fix and self.pending_replan and ENABLED:
+            self.try_replan()
 
 
 

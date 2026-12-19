@@ -322,7 +322,7 @@ class MotorboatAutopilotNode(Node):
         if should_emergency_stop.data and self.motorboat_control_mode == MotorboatControlModes.WAYPOINT_MISSION:
             self.motorboat_control_mode = MotorboatControlModes.EMERGENCY_STOP
 
-        elif not should_emergency_stop.data:
+        elif not should_emergency_stop.data and self.motorboat_control_mode == MotorboatControlModes.EMERGENCY_STOP:
             self.motorboat_control_mode = MotorboatControlModes.WAYPOINT_MISSION
 
 

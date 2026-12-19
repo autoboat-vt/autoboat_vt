@@ -9,9 +9,10 @@ from urllib.parse import urljoin
 import numpy as np
 import numpy.typing as npt
 import requests
-from cv_bridge import CvBridge
 
 import rclpy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 
@@ -145,10 +146,13 @@ class TelemetryNode(Node):
 
         self.instance_id_publisher = self.create_publisher(Int32, "/telemetry_node_instance_id", 10)
 
-        self.create_timer(0.01, self.update_boat_status)
-        self.create_timer(0.5, self.update_waypoints_from_telemetry)
-        self.create_timer(0.5, self.update_autopilot_parameters_from_telemetry)
-        self.create_timer(0.5, self.update_obstacles_from_telemetry)
+        status_callback_group = MutuallyExclusiveCallbackGroup()
+        polling_callback_group = MutuallyExclusiveCallbackGroup()
+
+        self.create_timer(0.01, self.update_boat_status, callback_group=status_callback_group)
+        self.create_timer(0.5, self.update_waypoints_from_telemetry, callback_group=polling_callback_group)
+        self.create_timer(0.5, self.update_autopilot_parameters_from_telemetry, callback_group=polling_callback_group)
+        self.create_timer(0.5, self.update_obstacles_from_telemetry, callback_group=polling_callback_group)
         self.create_timer(0.5, self.publish_telemetry_node_instance_id)
 
 
@@ -174,7 +178,11 @@ class TelemetryNode(Node):
         self.create_subscription(Float32, "/current_rudder_angle", self.current_rudder_angle_callback, qos_profile_sensor_data)
 
         self.create_subscription(
-            UInt8MultiArray, "/object_detection_image", self.camera_rgb_image_callback, qos_profile_sensor_data
+            UInt8MultiArray,
+            "/object_detection_image",
+            self.camera_rgb_image_callback,
+            qos_profile_sensor_data,
+            callback_group=status_callback_group,
         )
 
         self.create_subscription(NavSatFix, "/position", self.position_callback, qos_profile_sensor_data)
@@ -804,8 +812,12 @@ class TelemetryNode(Node):
         # TODO MAKE SURE THIS MATH IS RIGHT
         speed, velocity_angle = cartesian_vector_to_polar(self.velocity_vector[0], self.velocity_vector[1])
         global_velocity_angle = (velocity_angle - self.heading) % 360
+        global_velocity_angle_rad = np.deg2rad(global_velocity_angle)
 
-        local_velocity_vector = [speed * np.cos(global_velocity_angle), speed * np.sin(global_velocity_angle)]
+        local_velocity_vector = [
+            speed * np.cos(global_velocity_angle_rad),
+            speed * np.sin(global_velocity_angle_rad),
+        ]
 
         self.true_wind_vector = self.apparent_wind_vector + local_velocity_vector
         self.true_wind_speed, self.true_wind_angle = cartesian_vector_to_polar(self.true_wind_vector[0], self.true_wind_vector[1])
@@ -935,7 +947,11 @@ class TelemetryNode(Node):
 def main() -> None:
     rclpy.init()
     telemetry_node = TelemetryNode()
-    rclpy.spin(telemetry_node)
-
-    telemetry_node.destroy_node()
-    rclpy.shutdown()
+    executor = MultiThreadedExecutor(num_threads=3)
+    executor.add_node(telemetry_node)
+    try:
+        executor.spin()
+    finally:
+        executor.shutdown()
+        telemetry_node.destroy_node()
+        rclpy.shutdown()

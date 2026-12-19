@@ -312,7 +312,7 @@ class SailboatAutopilotNode(Node):
             self.sailboat_control_mode = SailboatControlModes.EMERGENCY_STOP
             self.heading_entered_emergency_stop_in = self.heading
 
-        elif not should_emergency_stop.data:
+        elif not should_emergency_stop.data and self.sailboat_control_mode == SailboatControlModes.EMERGENCY_STOP:
             self.sailboat_control_mode = SailboatControlModes.WAYPOINT_MISSION
             self.heading_entered_emergency_stop_in = None
 

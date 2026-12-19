@@ -81,6 +81,16 @@ class AutopilotTransformNode(Node):
         lets the autopilot node communicate with the gazebo simulation.
         """
 
+        pose = self.odometry.pose.pose.orientation
+        x = pose.x
+        y = pose.y
+        z = pose.z
+        w = pose.w
+
+        _, _, yaw = np.rad2deg(euler_from_quaternion(x,y,z,w))
+        # yaw = np.arctan2(2*(w*z + x*y) , 1 - 2*(pow(x,2) + pow(y, 2))) * 180 / np.pi % 360
+        self.heading = float(yaw)
+
         twist = Twist()
         twist.linear = self.odometry.twist.twist.linear
         twist.angular = self.odometry.twist.twist.angular
@@ -88,23 +98,13 @@ class AutopilotTransformNode(Node):
         self.velocity = velocity
 
         magnitude, direction = cartesian_vector_to_polar(self.velocity.linear.x,self.velocity.linear.y)
-        
+
         direction += self.heading
 
         self.velocity.linear.x = float(magnitude* np.cos(np.deg2rad(float(direction))))
         self.velocity.linear.y = float(magnitude* np.sin(np.deg2rad(float(direction))))
 
         self.velocity_publisher.publish(self.velocity)
-
-
-        pose = self.odometry.pose.pose.orientation
-        x = pose.x
-        y = pose.y
-        z = pose.z
-        w = pose.w
-        
-        _, _, yaw = np.rad2deg(euler_from_quaternion(x,y,z,w))
-        # yaw = np.arctan2(2*(w*z + x*y) , 1 - 2*(pow(x,2) + pow(y, 2))) * 180 / np.pi % 360
 
         current_rudder_angle = 0.0 if len(self.joint_state.position) == 0 else np.rad2deg(self.joint_state.position[0])
 

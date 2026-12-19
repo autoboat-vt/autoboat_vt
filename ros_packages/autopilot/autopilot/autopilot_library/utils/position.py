@@ -3,9 +3,6 @@ from typing import Optional
 import navpy
 import numpy as np
 import numpy.typing as npt
-import pygeodesy
-import utm
-from pygeodesy.ellipsoidalKarney import LatLon
 
 # used to specify what is available to import from this file
 __all__ = ["Position"]
@@ -16,11 +13,8 @@ class Position:
     """
     A position that describes a point on the earth which is stored internally as its longitude and latitude.
 
-    Whenever a function such as :func:`get_local_coordinates` is called, this class has to convert to the proper
-    position measurement system such as NED or UTM.
-
-    This class mainly just calls on python libraries such as ``navpy``, ``utm``, and ``pygeodesy`` to convert to
-    other position measurement systems.
+    Whenever a function such as :func:`get_local_coordinates` is called, this class converts to the proper
+    local coordinate system (NED) using ``navpy``.
 
 
     The constructor supports two mutually exclusive initialization schemes:
@@ -40,9 +34,9 @@ class Position:
     latitude
         The global latitude in degrees.
     local_x
-        The Cartesian x-coordinate (e.g., Easting or NED North) relative to the reference point.
+        The local x-coordinate (east) relative to the reference point.
     local_y
-        The Cartesian y-coordinate (e.g., Northing or NED East) relative to the reference point.
+        The local y-coordinate (north) relative to the reference point.
     reference_longitude
         The longitude of the origin for local coordinates.
     reference_latitude
@@ -85,6 +79,16 @@ class Position:
 
         else:
             self.set_local_coordinates(local_x, local_y, reference_longitude, reference_latitude)
+
+    def __eq__(self, other: object) -> bool:
+        """Compare two positions by their latitude and longitude values."""
+        if not isinstance(other, Position):
+            return NotImplemented
+        return self.latitude == other.latitude and self.longitude == other.longitude
+
+    def __hash__(self) -> int:
+        """Hash a position by its latitude and longitude values."""
+        return hash((self.latitude, self.longitude))
 
 
 
@@ -130,53 +134,6 @@ class Position:
 
 
 
-    def set_utm(self, easting: int, northing: int, zone_number: int, hemisphere: str) -> None:
-        """
-        Sets the position using UTM coordinates.
-
-        Parameters
-        ----------
-        easting
-            The easting value in UTM coordinates.
-        northing
-            The northing value in UTM coordinates.
-        zone_number
-            The UTM zone number.
-        hemisphere
-            "N" for northern hemisphere, "S" for southern hemisphere.
-
-        Raises
-        ------
-        :class:`Exception`
-            If an invalid hemisphere is provided.
-        """
-
-        if hemisphere not in {"N", "S"}:
-            raise Exception("Incorrect Arguments Passed for set_utm")
-
-        is_northern = hemisphere == "N"
-        latitude, longitude = utm.to_latlon(easting, northing, zone_number, northern=is_northern)
-
-        self.latitude = float(latitude)
-        self.longitude = float(longitude)
-
-    def get_utm(self) -> tuple[float, float]:
-        """
-        Gets the UTM coordinates of this position.
-
-        Returns
-        -------
-        `tuple[float, float]`
-            A tuple where the first element is the easting and the second element is the northing.
-        """
-
-        latlong = LatLon(self.latitude, -1 * self.longitude)
-        utm_coord = pygeodesy.utm.toUtm8(latlong)
-
-        return utm_coord.easting, utm_coord.northing
-
-
-
     def set_local_coordinates(
         self, local_x: float, local_y: float, reference_longitude: float, reference_latitude: float
     ) -> None:
@@ -186,16 +143,32 @@ class Position:
         Parameters
         ----------
         local_x
-            The local x coordinate (north).
+            The local x coordinate (east).
         local_y
-            The local y coordinate (east).
+            The local y coordinate (north).
         reference_longitude
             The reference longitude for the NED frame.
         reference_latitude
             The reference latitude for the NED frame.
         """
 
-        self.latitude, self.longitude, _ = navpy.ned2lla([local_y, local_x, 0], reference_latitude, reference_longitude, 0)
+        if local_x == 0.0 and local_y == 0.0:
+            self.latitude = float(reference_latitude)
+            self.longitude = float(reference_longitude)
+            return
+
+        latitude, longitude, _ = navpy.ned2lla([local_y, local_x, 0], reference_latitude, reference_longitude, 0)
+        if not np.isfinite(latitude) or not np.isfinite(longitude):
+            # navpy.ecef2lla computes z * (... / z), which yields NaN on the equator (z == 0).
+            ref_ecef = navpy.lla2ecef(reference_latitude, reference_longitude, 0)
+            delta_ecef = navpy.ned2ecef([local_y, local_x, 0], reference_latitude, reference_longitude, 0)
+            x, y, z = np.asarray(ref_ecef) + np.asarray(delta_ecef)
+            if abs(z) < 1e-9:
+                latitude = 0.0
+                longitude = float(np.degrees(np.arctan2(y, x)))
+
+        self.latitude = float(latitude)
+        self.longitude = float(longitude)
 
     def get_local_coordinates(self, reference_longitude_latitude: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         """
@@ -209,8 +182,8 @@ class Position:
         Returns
         -------
         :class:`numpy.ndarray[float64]`
-            Array where the first element is the local x coordinate (north)
-            and the second element is the local y coordinate (east).
+            Array where the first element is the local x coordinate (east)
+            and the second element is the local y coordinate (north).
         """
 
         reference_latitude: float = reference_longitude_latitude[1]

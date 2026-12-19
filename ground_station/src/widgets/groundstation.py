@@ -1437,17 +1437,59 @@ class GroundStationWidget(QWidget):
 
         if not planned_path:
             self.map_bridge.clear_planned_path()
-            return
+        else:
+            self.map_bridge.set_planned_path(planned_path)
 
-        self.map_bridge.set_planned_path(planned_path)
+        self._refresh_waypoint_eta()
 
+    def _match_waypoints_to_planned_path(self) -> list[int] | None:
+        """
+        Map each mission waypoint index in ``self.waypoints`` to its index in
+        ``self.planned_path``.
 
-    def _compute_waypoint_etas(self) -> dict[int, str]:
+        Returns ``None`` if no planned path is available or if the planned path
+        does not line up with the current mission waypoints (for example, while
+        an updated path is still in flight from the telemetry server).
+        """
+
+        if not self.waypoints or not self.planned_path or len(self.planned_path) < len(self.waypoints):
+            return None
+
+        mapping: list[int] = []
+        search_start = 0
+        tolerance_m = 2.0
+
+        for waypoint in self.waypoints:
+            if len(waypoint) < 2 or not all(isinstance(coord, (int, float)) for coord in waypoint[:2]):
+                return None
+
+            w_lat, w_lon = float(waypoint[0]), float(waypoint[1])
+            matched_idx: int | None = None
+
+            for path_idx in range(search_start, len(self.planned_path)):
+                point = self.planned_path[path_idx]
+                if len(point) < 2 or not all(isinstance(coord, (int, float)) for coord in point[:2]):
+                    continue
+
+                if misc.haversine_distance_m(w_lat, w_lon, float(point[0]), float(point[1])) <= tolerance_m:
+                    matched_idx = path_idx
+                    break
+
+            if matched_idx is None:
+                return None
+
+            mapping.append(matched_idx)
+            search_start = matched_idx + 1
+
+        return mapping
+
+    def _compute_waypoint_etas(self, mission_to_path: list[int] | None = None) -> dict[int, str]:
         """
         Estimate the time needed to reach the next few waypoints.
 
-        Distances are accumulated along the planned path, starting at the boat's
-        current position and at the waypoint the autopilot is currently targeting.
+        Distances are accumulated along the planned path when available (so
+        obstacle detours are reflected accurately), starting at the boat's
+        current position and at the point the autopilot is currently targeting.
         Only the next :data:`constants.MAX_ETA_WAYPOINTS` waypoints are estimated, and
         the boat's current speed is assumed to stay constant.
 
@@ -1465,21 +1507,51 @@ class GroundStationWidget(QWidget):
         if not all(isinstance(value, (int, float)) for value in (boat_lat, boat_lon, speed)):
             return {}
 
-        speed = float(speed)
-        if speed <= 1e-6:
+        boat_lat, boat_lon, speed = float(boat_lat), float(boat_lon), float(speed)
+        if not (np.isfinite(boat_lat) and np.isfinite(boat_lon) and np.isfinite(speed)) or speed <= 1e-6:
             return {}
 
-        start_index = self.boat_data.get("current_waypoint_index")
-        if not isinstance(start_index, int) or not 0 <= start_index < len(self.waypoints):
-            start_index = 0
-
-        end_index = min(start_index + constants.MAX_ETA_WAYPOINTS, len(self.waypoints))
+        current_index = self.boat_data.get("current_waypoint_index")
+        if not isinstance(current_index, int) or current_index < 0:
+            current_index = 0
 
         etas: dict[int, str] = {}
-        previous_lat, previous_lon = float(boat_lat), float(boat_lon)
+        previous_lat, previous_lon = boat_lat, boat_lon
         cumulative_distance = 0.0
 
-        for row in range(start_index, end_index):
+        if mission_to_path is not None:
+            if current_index >= len(self.planned_path):
+                return {}
+
+            remaining = [
+                (path_idx, row) for row, path_idx in enumerate(mission_to_path) if current_index <= path_idx
+            ][: constants.MAX_ETA_WAYPOINTS]
+            if not remaining:
+                return {}
+
+            target_map = dict(remaining)
+            last_path_idx = remaining[-1][0]
+
+            for path_idx in range(current_index, last_path_idx + 1):
+                point = self.planned_path[path_idx]
+                if len(point) < 2 or not all(isinstance(coord, (int, float)) for coord in point[:2]):
+                    break
+
+                point_lat, point_lon = float(point[0]), float(point[1])
+                cumulative_distance += misc.haversine_distance_m(previous_lat, previous_lon, point_lat, point_lon)
+                previous_lat, previous_lon = point_lat, point_lon
+
+                if path_idx in target_map:
+                    etas[target_map[path_idx]] = misc.format_duration(cumulative_distance / speed)
+
+            return etas
+
+        if current_index >= len(self.waypoints):
+            return {}
+
+        end_index = min(current_index + constants.MAX_ETA_WAYPOINTS, len(self.waypoints))
+
+        for row in range(current_index, end_index):
             waypoint = self.waypoints[row]
             if len(waypoint) < 2 or not all(isinstance(coord, (int, float)) for coord in waypoint[:2]):
                 break
@@ -1504,14 +1576,20 @@ class GroundStationWidget(QWidget):
         if self.right_tab1_table.columnCount() <= 2:
             return
 
-        # the autopilot's current target is the first waypoint it has not reached yet,
-        # so everything before it has been visited
+        # the autopilot's current target is an index into the planned path (which
+        # can include extra obstacle-avoidance points), so map it back to mission
+        # waypoint rows whenever a matching planned path is available
         current_index = self.boat_data.get("current_waypoint_index")
         if not isinstance(current_index, int) or current_index < 0:
             current_index = 0
 
-        new_visited_limit = min(current_index, row_count)
-        new_etas = self._compute_waypoint_etas()
+        mission_to_path = self._match_waypoints_to_planned_path()
+        if mission_to_path is not None:
+            new_visited_limit = min(sum(1 for path_idx in mission_to_path if current_index > path_idx), row_count)
+        else:
+            new_visited_limit = min(current_index, row_count)
+
+        new_etas = self._compute_waypoint_etas(mission_to_path)
         prev_visited_limit = self._eta_visited_limit
         prev_etas = self._eta_etas
 
