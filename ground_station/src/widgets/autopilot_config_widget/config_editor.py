@@ -111,8 +111,12 @@ class AutopilotConfigEditor(QWidget):
                 )
             ).json()
 
-            constants.SM.write("current_autopilot_parameters", self.config)
-            constants.SM.write("local_autopilot_param_hash", constants.SM.read_str("remote_autopilot_param_hash"))
+            constants.SM.write_many(
+                {
+                    "current_autopilot_parameters": self.config,
+                    "local_autopilot_param_hash": constants.SM.read_str("remote_autopilot_param_hash"),
+                }
+            )
 
 
         except RequestException as e:
@@ -441,8 +445,7 @@ class AutopilotConfigEditor(QWidget):
         """Clear the local configuration and reset the UI."""
 
         self.config = {}
-        constants.SM.write("current_autopilot_parameters", self.config)
-        constants.SM.write("local_autopilot_param_hash", "")
+        constants.SM.write_many({"current_autopilot_parameters": self.config, "local_autopilot_param_hash": ""})
         self.add_parameters()
         self.update_status_label()
         logger.info("Local configuration cleared.")
@@ -508,8 +511,12 @@ class AutopilotConfigEditor(QWidget):
                 raise TypeError("Configuration file must contain a dictionary of parameters.")
 
             self.config = file_config
-            constants.SM.write("local_autopilot_param_hash", Path(file_path).stem)
-            constants.SM.write("current_autopilot_parameters", self.config)
+            constants.SM.write_many(
+                {
+                    "local_autopilot_param_hash": Path(file_path).stem,
+                    "current_autopilot_parameters": self.config,
+                }
+            )
 
             self.add_parameters()
             self.update_status_label()
@@ -610,8 +617,12 @@ class AutopilotConfigEditor(QWidget):
             logger.error(f"Failed to refresh config after telemetry server instance switch: {e}")
             self.config = {}
 
-        constants.SM.write("current_autopilot_parameters", self.config)
-        constants.SM.write("local_autopilot_param_hash", remote_hash)
+        constants.SM.write_many(
+            {
+                "current_autopilot_parameters": self.config,
+                "local_autopilot_param_hash": remote_hash,
+            }
+        )
 
         self.add_parameters()
         self.pull_all_parameters()

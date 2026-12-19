@@ -133,7 +133,7 @@ class WaypointsHandler(BaseHTTPRequestHandler):
             return
 
         self._set_headers(200)
-        self.wfile.write(json.dumps(self.bathymetry_provider.geojson(), separators=(",", ":")).encode("utf-8"))
+        self.wfile.write(self.bathymetry_provider.geojson_bytes())
 
     def _handle_land_boundary(self) -> None:
         """
@@ -151,7 +151,7 @@ class WaypointsHandler(BaseHTTPRequestHandler):
             return
 
         self._set_headers(200)
-        self.wfile.write(json.dumps(self.land_checker.geojson(), separators=(",", ":")).encode("utf-8"))
+        self.wfile.write(self.land_checker.geojson_bytes())
 
     def _handle_check_land(self) -> None:
         """

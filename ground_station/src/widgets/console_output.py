@@ -10,6 +10,8 @@ from qtpy.QtWidgets import QTextEdit, QVBoxLayout, QWidget
 from utils import syntax_highlighters
 from utils.console_logger import attach_console_widget
 
+_EASTERN_TIMEZONE = pytz.timezone("America/New_York")
+
 
 class EmittingStream(QObject):
     """
@@ -105,7 +107,7 @@ class ConsoleOutputWidget(QWidget):
         """
 
         if text.strip():
-            now = datetime.now(pytz.timezone("America/New_York"))
+            now = datetime.now(_EASTERN_TIMEZONE)
             formatted_time = now.strftime("(%I:%M:%S %p)")
             cursor = self.console_output.textCursor()
             cursor.movePosition(QTextCursor.End)

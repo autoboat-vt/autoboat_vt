@@ -11,12 +11,13 @@ import svg
 from requests.exceptions import RequestException
 
 from qtpy.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal, Slot
-from qtpy.QtGui import QKeyEvent, QKeySequence, QShowEvent
+from qtpy.QtGui import QBrush, QKeyEvent, QKeySequence, QShowEvent
 from qtpy.QtWebEngineWidgets import QWebEngineView
 from qtpy.QtWidgets import (
     QFileDialog,
     QGridLayout,
     QGroupBox,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -32,12 +33,12 @@ from qtpy.QtWidgets import (
 from utils import TextEditWindow, constants, misc, thread_classes
 from utils.console_logger import get_logger
 from utils.constants import StrictMatchEnums
-from utils.dialog_templates import CoordinateInputDialog, InputDialog, show_message_box
+from utils.dialog_templates import CoordinateInputDialog, InputDialog, RandomWaypointsDialog, show_message_box
 from utils.syntax_highlighters import JsonHighlighter
 
 from .easter_eggs import PongDialog, SnakeDialog, TetrisDialog
 from .keybind_widget import KeybindConfigDialog, get_keybind_manager, normalize_key_string, qt_key_event_to_string
-from .map_widget import MapBridge, MapOptionsHandler
+from .map_widget import MapOptionsHandler, MapViewerServer
 from .map_widget.land_click_prompt import LAND_CLICK_PROMPT
 
 logger = get_logger(__name__)
@@ -76,6 +77,7 @@ class GroundStationWidget(QWidget):
         self.waypoints: list[list[float]] = []
         self.num_waypoints: int = 0
 
+
         # the obstacle polygons drawn on the map, as a GeoJSON FeatureCollection, plus the
         # planned path fetched from the telemetry server
         self.obstacles_geojson: dict[str, Any] = {"type": "FeatureCollection", "features": []}
@@ -87,6 +89,11 @@ class GroundStationWidget(QWidget):
 
         # is the obstacle polygon draw/edit control currently enabled?
         self.obstacle_draw_enabled: bool = False
+
+        # rows before this index are marked visited, and the next few rows display an ETA
+        self._eta_visited_limit: int = 0
+        self._eta_etas: dict[int, str] = {}
+        self._last_telemetry_text: str | None = None
 
         # buoy_name => {"lat": float, "lon": float}
         self.buoys: dict[str, dict[str, float]] = {}
@@ -193,8 +200,7 @@ class GroundStationWidget(QWidget):
         self.middle_layout.addWidget(self.browser, 0, 1)
         self.middle_layout.setRowStretch(0, 1)
 
-        self.map_bridge = MapBridge(self.browser)
-        QTimer.singleShot(0, self.map_bridge.verify_api)
+        self.map_bridge = MapViewerServer.TypeScriptInterface(self.browser, constants.MAP_PAGE)
 
         LAND_CLICK_PROMPT.agreement_requested.connect(self._handle_land_click_prompt, Qt.ConnectionType.QueuedConnection)
 
@@ -218,8 +224,11 @@ class GroundStationWidget(QWidget):
         self.pong_window = PongDialog()
 
         self.test_waypoint_rng = np.random.default_rng(69420)
-        self.add_500_test_waypoints_button = QPushButton("Add 500 Test Waypoints?")
-        self.add_500_test_waypoints_button.clicked.connect(self.add_500_test_waypoints)
+        self.add_random_waypoints_button = QPushButton("Add Random Waypoints")
+        self.add_random_waypoints_button.setToolTip(
+            "Generate random waypoints within a chosen distance of the boat's current position."
+        )
+        self.add_random_waypoints_button.clicked.connect(self.add_random_waypoints)
 
         self.manual_waypoint_button = QPushButton("Add Waypoint by Coordinates")
         self.manual_waypoint_button.setToolTip("Manually enter latitude and longitude to add a waypoint.")
@@ -227,7 +236,7 @@ class GroundStationWidget(QWidget):
 
         self.middle_button_layout.addWidget(self.telemetry_config_button, 0, 0)
         self.middle_button_layout.addWidget(self.keybind_config_button, 0, 1)
-        self.middle_button_layout.addWidget(self.add_500_test_waypoints_button, 0, 2)
+        self.middle_button_layout.addWidget(self.add_random_waypoints_button, 0, 2)
         self.middle_button_layout.addWidget(self.manual_waypoint_button, 0, 3)
         self.middle_button_groupbox.setLayout(self.middle_button_layout)
 
@@ -243,6 +252,13 @@ class GroundStationWidget(QWidget):
         self.right_tab1_table = QTableWidget()
         self.right_tab1_table.setMinimumWidth(self.right_width - 20)
         self.right_tab1_table.cellClicked.connect(lambda row, _column: self.zoom_to_marker(row, table="waypoints"))
+
+
+        # size each column to its widest value so the coordinates are never elided,
+        # then let the last column soak up whatever horizontal room is left over
+        waypoint_header = self.right_tab1_table.horizontalHeader()
+        waypoint_header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        waypoint_header.setStretchLastSection(True)
 
         self.can_send_waypoints = True
         self.send_waypoints_button = misc.pushbutton_maker(
@@ -297,6 +313,12 @@ class GroundStationWidget(QWidget):
         self.right_tab2_table = QTableWidget()
         self.right_tab2_table.setMinimumWidth(self.right_width - 20)
         self.right_tab2_table.cellClicked.connect(lambda row, _column: self.zoom_to_marker(row, table="buoys"))
+
+        # size each column to its widest value so the coordinates are never elided,
+        # then let the last column soak up whatever horizontal room is left over
+        buoy_header = self.right_tab2_table.horizontalHeader()
+        buoy_header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        buoy_header.setStretchLastSection(True)
 
         self.edit_buoy_data_button = misc.pushbutton_maker(
             "Edit Buoy Data",
@@ -435,6 +457,9 @@ class GroundStationWidget(QWidget):
         self._keybind_manager.bindings_changed.connect(self._on_keybinds_changed)
         # endregion keybinds
 
+        # restore any map features saved as enabled before the app was closed
+        self._apply_saved_map_features()
+
         # we need to "install" an event filter on the QWebEngineView's internal
         # Chromium render widget so we can intercept Ctrl+Z before it swallows it
         self.browser.installEventFilter(self)
@@ -478,6 +503,24 @@ class GroundStationWidget(QWidget):
 
         frontend_bindings = self._keybind_manager.to_frontend_dict()
         self.map_bridge.set_keybinds(frontend_bindings)
+
+    def _apply_saved_map_features(self) -> None:
+        """
+        Push the saved ``map_features`` state into the TS frontend at startup.
+
+        The Map Appearance Configuration dialog only calls
+        :meth:`on_map_feature_toggled` when a box is clicked, so without this a
+        feature saved as enabled would stay hidden after a restart. Each call is
+        queued by :class:`MapViewerServer.TypeScriptInterface` until the map finishes loading.
+        """
+
+        map_features = constants.SM.read_dict("map_features")
+        if not isinstance(map_features, dict):
+            return
+
+        for feature, info in map_features.items():
+            if isinstance(info, dict) and info.get("status") is True:
+                self.on_map_feature_toggled(feature, True)
 
     def _trigger_undo_waypoint(self) -> None:
         """Trigger the undo waypoint action in the TS frontend."""
@@ -720,6 +763,7 @@ class GroundStationWidget(QWidget):
         self.map_bridge.clear_waypoints()
 
     @Slot()
+
     def send_obstacles(self) -> None:
         """
         Send the drawn obstacle polygons to the telemetry server.
@@ -786,15 +830,41 @@ class GroundStationWidget(QWidget):
         logger.info(f"Obstacle draw mode {'enabled' if self.obstacle_draw_enabled else 'disabled'}.")
 
     @Slot()
-    def add_500_test_waypoints(self) -> None:
-        """Add 500 test waypoints to the map."""
+    def add_random_waypoints(self) -> None:
+        """
+        Open a dialog and add randomly placed waypoints near the boat.
 
-        for _ in range(500):
-            latitude = self.test_waypoint_rng.uniform(-90, 90)
-            longitude = self.test_waypoint_rng.uniform(-180, 180)
+        The waypoints are scattered on a disc of the requested radius around the boat's
+        current position, so they stay relevant to the mission instead of being spread
+        over the whole planet.
+        """
+
+        boat_lat = self.boat_data.get("latitude")
+        boat_lon = self.boat_data.get("longitude")
+
+        if not all(isinstance(value, (int, float)) for value in (boat_lat, boat_lon)):
+            show_message_box(
+                title="Boat Position Unknown",
+                message="Random waypoints are placed around the boat, so a position is required. "
+                "Wait for telemetry to arrive and try again.",
+                icon=constants.ICONS.warning,
+            )
+            return
+
+        dialog = RandomWaypointsDialog(self)
+        if dialog.exec() != RandomWaypointsDialog.DialogCode.Accepted:
+            return
+
+        count = dialog.get_count()
+        max_distance = dialog.get_max_distance_m()
+
+        for _ in range(count):
+            distance = max_distance * self.test_waypoint_rng.random()
+            bearing = self.test_waypoint_rng.uniform(0, 360)
+            latitude, longitude = misc.destination_point_m(float(boat_lat), float(boat_lon), bearing, distance)
             self.map_bridge.add_waypoint(latitude, longitude)
 
-        logger.info("Added 500 test waypoints to the map, LOL.")
+        logger.info(f"Added {count} random waypoints within {max_distance:.0f} m of the boat.")
 
     @Slot()
     def add_manual_waypoint(self) -> None:
@@ -858,8 +928,7 @@ class GroundStationWidget(QWidget):
         data_log_file = Path(constants.DATA_LOGS_DIR / f"{timestamp}.csv")
         data_log_file.touch(exist_ok=True)
 
-        constants.SM.write("data_log_file_path", data_log_file.as_posix())
-        constants.SM.write("data_logging_active", True)
+        constants.SM.write_many({"data_log_file_path": data_log_file.as_posix(), "data_logging_active": True})
         constants.DL.start()
         self.boat_status_source.connect(constants.DL.write_from_qthread)
 
@@ -955,11 +1024,18 @@ class GroundStationWidget(QWidget):
             self.map_bridge.add_buoy(self.buoys[buoy]["lat"], self.buoys[buoy]["lon"])
 
             for i, coord in enumerate(["lat", "lon"]):
-                item = QTableWidgetItem(f"{float(self.buoys[buoy][coord]):.13f}")
+                value = float(self.buoys[buoy][coord])
+
+                # cap the precision, then trim trailing zeros so a value like
+                # -80.1 stays short instead of being padded to 7 decimals;
+                # rounding a tiny negative value can leave a bare "-0"
+                text = f"{value:.{constants.WAYPOINT_COORDINATE_DECIMALS}f}".rstrip("0").rstrip(".")
+
+                item = QTableWidgetItem(text if text not in ("", "-0") else "0")
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                item.setToolTip(f"{value:.13f}")
                 self.right_tab2_table.setItem(self.right_tab2_table.rowCount() - 1, i, item)
 
-        self.right_tab2_table.resizeColumnsToContents()
         self.right_tab2_table.resizeRowsToContents()
 
     @Slot()
@@ -1039,6 +1115,8 @@ class GroundStationWidget(QWidget):
             self.map_bridge.set_obstacles_visible(enabled)
         elif feature == "planned_path":
             self.map_bridge.set_planned_path_visible(enabled)
+        elif feature == "latlon_grid":
+            self.map_bridge.set_latlon_grid_visible(enabled)
 
     @Slot(int, str)
     def zoom_to_marker(self, row: int, table: Literal["waypoints", "buoys"] = "waypoints") -> None:
@@ -1177,18 +1255,31 @@ class GroundStationWidget(QWidget):
 
             self.right_tab1_table.clear()
             self.right_tab1_table.setRowCount(0)
-            self.right_tab1_table.setColumnCount(2)
-            self.right_tab1_table.setHorizontalHeaderLabels(["Latitude", "Longitude"])
+            self.right_tab1_table.setColumnCount(3)
+            self.right_tab1_table.setHorizontalHeaderLabels(["Latitude", "Longitude", "ETA"])
+            self._eta_visited_limit = 0
+            self._eta_etas = {}
+
+            eta_header = self.right_tab1_table.horizontalHeaderItem(2)
+            if eta_header is not None:
+                eta_header.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                eta_header.setToolTip(
+                    f"Estimated time to reach each of the next {constants.MAX_ETA_WAYPOINTS} waypoints "
+                    "at the current speed."
+                )
 
             for waypoint in waypoints:
                 self.right_tab1_table.insertRow(self.right_tab1_table.rowCount())
-                for i, coord in enumerate(waypoint):
-                    item = QTableWidgetItem(f"{coord:.13f}")
+                for i, coord in enumerate(waypoint[:2]):
+                    text = f"{float(coord):.{constants.WAYPOINT_COORDINATE_DECIMALS}f}".rstrip("0").rstrip(".")
+                    item = QTableWidgetItem(text if text not in ("", "-0") else "0")
                     item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    item.setToolTip(f"{float(coord):.13f}")
                     self.right_tab1_table.setItem(self.right_tab1_table.rowCount() - 1, i, item)
 
-            self.right_tab1_table.resizeColumnsToContents()
+            self._refresh_waypoint_eta()
             self.right_tab1_table.resizeRowsToContents()
+
 
     @Slot()
     def local_obstacle_handler_starter(self) -> None:
@@ -1350,6 +1441,115 @@ class GroundStationWidget(QWidget):
 
         self.map_bridge.set_planned_path(planned_path)
 
+
+    def _compute_waypoint_etas(self) -> dict[int, str]:
+        """
+        Estimate the time needed to reach the next few waypoints.
+
+        Distances are accumulated along the planned path, starting at the boat's
+        current position and at the waypoint the autopilot is currently targeting.
+        Only the next :data:`constants.MAX_ETA_WAYPOINTS` waypoints are estimated, and
+        the boat's current speed is assumed to stay constant.
+
+        Returns
+        -------
+        `dict[int, str]`
+            A mapping of table row index to a formatted duration. Empty if the boat
+            position or speed is unavailable.
+        """
+
+        boat_lat = self.boat_data.get("latitude")
+        boat_lon = self.boat_data.get("longitude")
+        speed = self.boat_data.get("speed")
+
+        if not all(isinstance(value, (int, float)) for value in (boat_lat, boat_lon, speed)):
+            return {}
+
+        speed = float(speed)
+        if speed <= 1e-6:
+            return {}
+
+        start_index = self.boat_data.get("current_waypoint_index")
+        if not isinstance(start_index, int) or not 0 <= start_index < len(self.waypoints):
+            start_index = 0
+
+        end_index = min(start_index + constants.MAX_ETA_WAYPOINTS, len(self.waypoints))
+
+        etas: dict[int, str] = {}
+        previous_lat, previous_lon = float(boat_lat), float(boat_lon)
+        cumulative_distance = 0.0
+
+        for row in range(start_index, end_index):
+            waypoint = self.waypoints[row]
+            if len(waypoint) < 2 or not all(isinstance(coord, (int, float)) for coord in waypoint[:2]):
+                break
+
+            waypoint_lat, waypoint_lon = float(waypoint[0]), float(waypoint[1])
+            cumulative_distance += misc.haversine_distance_m(previous_lat, previous_lon, waypoint_lat, waypoint_lon)
+            etas[row] = misc.format_duration(cumulative_distance / speed)
+            previous_lat, previous_lon = waypoint_lat, waypoint_lon
+
+        return etas
+
+    def _refresh_waypoint_eta(self) -> None:
+        """
+        Refresh the time-to-arrival column of the waypoints table.
+
+        Waypoints the autopilot has already passed are marked as visited, the next
+        :data:`constants.MAX_ETA_WAYPOINTS` waypoints get an estimate, and every other
+        row is left blank so that stale values do not linger.
+        """
+
+        row_count = self.right_tab1_table.rowCount()
+        if self.right_tab1_table.columnCount() <= 2:
+            return
+
+        # the autopilot's current target is the first waypoint it has not reached yet,
+        # so everything before it has been visited
+        current_index = self.boat_data.get("current_waypoint_index")
+        if not isinstance(current_index, int) or current_index < 0:
+            current_index = 0
+
+        new_visited_limit = min(current_index, row_count)
+        new_etas = self._compute_waypoint_etas()
+        prev_visited_limit = self._eta_visited_limit
+        prev_etas = self._eta_etas
+
+        # only rows whose visited state changed, plus rows with an old or new ETA, need updating
+        changed_visited = range(min(prev_visited_limit, new_visited_limit), max(prev_visited_limit, new_visited_limit))
+        touched_rows = set(prev_etas) | set(new_etas) | set(changed_visited)
+
+        for row in touched_rows:
+            if not 0 <= row < row_count:
+                continue
+
+            visited = row < new_visited_limit
+            text = "✓ visited" if visited else new_etas.get(row, "")
+            prev_visited = row < prev_visited_limit
+            prev_text = "✓ visited" if prev_visited else prev_etas.get(row, "")
+
+            if text == prev_text and visited == prev_visited:
+                continue
+
+            item = self.right_tab1_table.item(row, 2)
+
+            if item is None:
+                if not text:
+                    continue
+
+                item = QTableWidgetItem(text)
+                item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.right_tab1_table.setItem(row, 2, item)
+            elif item.text() != text:
+                item.setText(text)
+
+            item.setForeground(QBrush(constants.GREY if visited else constants.FONT_COLOR))
+
+        self._eta_visited_limit = new_visited_limit
+        self._eta_etas = new_etas
+
+
     @Slot(tuple)
     def check_telemetry_waypoints(self, request_result: tuple[list[list[int | float]], constants.TelemetryStatus]) -> None:
         """
@@ -1449,14 +1649,12 @@ class GroundStationWidget(QWidget):
                         f"Changed telemetry server URL to {new_url}, was {constants.SM.read_str('telemetry_server_url')}."
                     )
 
-                    constants.SM.write("telemetry_server_url", new_url)
-                    tmp_dict = {}
-                    for endpoint, value in constants.SM.read_dict("telemetry_server_endpoints").items():
-                        path_tail = "/".join(value.split("/")[-2:])
-                        new_endpoint_url = constants.SM.read_str("telemetry_server_url") + path_tail
-                        tmp_dict[endpoint] = new_endpoint_url
-
-                    constants.SM.write("telemetry_server_endpoints", tmp_dict)
+                    endpoints = constants.SM.read_dict("telemetry_server_endpoints") or {}
+                    new_endpoints = {
+                        endpoint: new_url + "/".join(value.split("/")[-2:])
+                        for endpoint, value in endpoints.items()
+                    }
+                    constants.SM.write_many({"telemetry_server_url": new_url, "telemetry_server_endpoints": new_endpoints})
 
                 else:
                     logger.warning("No new telemetry server URL provided, keeping old one.")
@@ -1547,6 +1745,22 @@ class GroundStationWidget(QWidget):
 
         def motorboat_mode(boat_data: dict[str, Any]) -> str:
             self.boat_data["boat_control_mode"] = misc.resolve_enum_name(MotorboatControlModes, boat_data["boat_control_mode"])
+            is_differential_thrust = (
+                "port_propeller_rpm" in boat_data and "starboard_propeller_rpm" in boat_data
+            )
+            differential_rpm_text = (
+                f"Port Propeller RPM: {fix_formatting(boat_data.get('port_propeller_rpm'))} RPM\n"
+                f"Starboard Propeller RPM: {fix_formatting(boat_data.get('starboard_propeller_rpm'))} RPM\n"
+                if is_differential_thrust
+                else ""
+            )
+            rudder_angle_text = ""
+            if not is_differential_thrust:
+                rudder_angle_text = (
+                    f"Desired Rudder Angle: {fix_formatting(self.boat_data.get('desired_rudder_angle'))}°\n"
+                    f"Current Rudder Angle: {fix_formatting(self.boat_data.get('current_rudder_angle'))}°\n"
+                    f"Rudder Angle Error: {fix_formatting(self.boat_data.get('rudder_angle_error'))}°\n"
+                )
 
             return (
                 "Position: "
@@ -1560,9 +1774,9 @@ class GroundStationWidget(QWidget):
                 f"Speed: {fix_formatting(self.boat_data.get('speed'))} m/s\n"
                 f"Distance To Next WP: {fix_formatting(self.boat_data.get('distance_to_next_waypoint'))} meters\n"
                 f"Heading: {fix_formatting(self.boat_data.get('heading', self.fake_heading))}°\n"
-                f"Desired Rudder Angle: {fix_formatting(self.boat_data.get('desired_rudder_angle'))}°\n"
-                f"Current Rudder Angle: {fix_formatting(self.boat_data.get('current_rudder_angle'))}°\n"
-                f"Rudder Angle Error: {fix_formatting(self.boat_data.get('rudder_angle_error'))}°\n"
+                f"Desired Heading: {fix_formatting(self.boat_data.get('desired_heading'))}°\n"
+                f"{rudder_angle_text}"
+                f"{differential_rpm_text}"
                 f"Motor RPM: {fix_formatting(self.boat_data.get('rpm'))} RPM\n"
                 f"Duty Cycle: {fix_formatting(self.boat_data.get('duty_cycle'))}%\n"
                 f"Amp Hours Charged: {fix_formatting(self.boat_data.get('amp_hours_charged'))} Ah\n"
@@ -1697,10 +1911,9 @@ class GroundStationWidget(QWidget):
             size = 0.2
             svg_str = no_go_html.as_str() + decision_zone_html.as_str()
 
-            self.map_bridge.update_no_sail_svg(svg_str, size)
-            self.map_bridge.update_velocity_svg(velocity_html.as_str(), size)
-            self.map_bridge.update_wind_svg(wind_html.as_str())
-            self.map_bridge.update_compass_svg(heading + wind_direction)
+            self.map_bridge.update_diagnostics_svgs(
+                svg_str, velocity_html.as_str(), wind_html.as_str(), size, heading + wind_direction
+            )
 
         # region data validation and defaulting
         try:
@@ -1724,9 +1937,13 @@ class GroundStationWidget(QWidget):
 
         instance_changed = constants.SM.read_bool("has_telemetry_server_instance_changed")
         if instance_changed:
-            constants.SM.write("remote_autopilot_param_hash", "")
-            constants.SM.write("data_logging_active", False)
-            constants.SM.write("data_log_file_path", "")
+            constants.SM.write_many(
+                {
+                    "remote_autopilot_param_hash": "",
+                    "data_logging_active": False,
+                    "data_log_file_path": "",
+                }
+            )
             self.refresh_autopilot_config_signal.emit(True)
 
             self.start_data_logging_button.setDisabled(False)
@@ -1740,6 +1957,8 @@ class GroundStationWidget(QWidget):
             self.refresh_autopilot_config_signal.emit(False)
 
         # endregion data validation and defaulting
+
+        self._refresh_waypoint_eta()
 
         self.map_bridge.update_boat_location_and_heading(lat, lon, heading, record_track=not instance_changed)
 
@@ -1760,6 +1979,8 @@ class GroundStationWidget(QWidget):
         else:
             telemetry_text = "Boat data received, but could not determine boat type."
 
-        self.left_text_section.setText(telemetry_text)
+        if telemetry_text != self._last_telemetry_text:
+            self._last_telemetry_text = telemetry_text
+            self.left_text_section.setText(telemetry_text)
 
     # endregion pyqt thread functions

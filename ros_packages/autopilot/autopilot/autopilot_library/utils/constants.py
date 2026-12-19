@@ -20,7 +20,13 @@ __all__ = [
 
 
 class SailboatControlModes(Enum):
-    """An enum containing the different control modes that the sailboat can be in."""
+    """
+    An enum containing the different control modes that the sailboat can be in.
+
+    Inherits
+    --------
+    :class:`Enum`
+    """
 
     DISABLED = 0
     FULL_RC = 1
@@ -43,6 +49,10 @@ class SailboatAutopilotStates(Enum):
 
     For more information about what tacking and jibing are, please read the following:
     https://captainsword.com/tacking-and-jibing
+
+    Inherits
+    --------
+    :class:`Enum`
     """
 
     NA = 0
@@ -60,7 +70,13 @@ class SailboatAutopilotStates(Enum):
 
 
 class MotorboatControlModes(Enum):
-    """An enum containing the different control modes that the motorboat can be in."""
+    """
+    An enum containing the different control modes that the motorboat can be in.
+
+    Inherits
+    --------
+    :class:`Enum`
+    """
 
     DISABLED = 0
     FULL_RC = 1
@@ -75,6 +91,10 @@ class PropellerMotorControlMode(Enum):
     RPM directly commands the rotations per minute of the propeller, the duty cycle
     directly controls the voltage going to the motor, and the current, obviously,
     controls the current going to the propeller motor.
+
+    Inherits
+    --------
+    :class:`Enum`
     """
 
     RPM = 0
@@ -87,13 +107,12 @@ class PropellerMotorControlMode(Enum):
 
 class TelemetryNodeModes(Enum):
     """
-    An enum containing whether or not we are relaying the telemety data of a sailboat
-    or of a motorboat. The things that we need to send to the telemetry server changes
-    based on whether or not we are using a sailboat or motorboat.
+    Select the telemetry payload for a sailboat, motorboat, or differential-thrust motorboat.
     """
 
     SAILBOAT = 0
     MOTORBOAT = 1
+    DIFFERENTIAL_THRUST_MOTORBOAT = 2
 
 
 class TelemetryStatus(Enum):

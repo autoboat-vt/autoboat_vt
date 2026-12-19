@@ -6,6 +6,12 @@
 
 AUTOBOAT_USER_HOME="/home/autoboat_user"
 
+AUTOBOAT_GIT_CONFIG="$AUTOBOAT_USER_HOME/.gitconfig.autoboat"
+cp /home/ws/.devcontainer/gitconfig "$AUTOBOAT_GIT_CONFIG"
+if ! git config --global --get-all include.path | grep -Fxq "$AUTOBOAT_GIT_CONFIG"; then
+    git config --global --add include.path "$AUTOBOAT_GIT_CONFIG"
+fi
+
 # This is very unsafe lol but I need this to be able to access docker from inside of the dev container for the sim. 
 # Do not remove unless we are releasing this software as a product
 echo "sudo chmod 777 /var/run/docker.sock" >> $AUTOBOAT_USER_HOME/.bashrc
@@ -18,6 +24,11 @@ echo 'alias python="python3"' >> $AUTOBOAT_USER_HOME/.bashrc
 # Make it easy to perform the proper build command
 echo 'alias build="cd /home/ws && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"' >> ~/.bashrc
 echo 'alias build_python="build --packages-ignore-regex .*cpp"' >> ~/.bashrc
+
+# Ensure D-Bus is installed if an image variant omitted it (started on every boot by postStartCommand.sh)
+if ! command -v dbus-daemon >/dev/null 2>&1; then
+    sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus
+fi
 
 # Install all of the pip packages that we may have edited
 # "pip install -e" installs the packages as "editable" which just means that we can make changes in the packages

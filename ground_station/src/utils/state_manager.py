@@ -15,6 +15,8 @@ __all__ = ["StateManager"]
 
 T = TypeVar("T")
 
+_MISSING = object()
+
 
 @contextlib.contextmanager
 def _locked_file(path: constants.FileType, mode: str, lock_type: int) -> Generator[TextIO, None, None]:
@@ -119,20 +121,38 @@ class StateManager:
     Attributes
     ----------
     _cache
-        Read-through cache of the state file contents.
+        Read-through cache of the full state file contents, or `None` when not yet loaded.
     _cache_lock
         Lock guarding concurrent access to the cache.
     """
 
-    _cache: ClassVar[dict[str, Any]] = {}
+    _cache: ClassVar[dict[str, Any] | None] = None
     _cache_lock: ClassVar[threading.Lock] = threading.Lock()
+    _version: ClassVar[int] = 0
 
     @staticmethod
-    def _invalidate_cache() -> None:
-        """Clear the read-through cache. Called after every write."""
+    def _clone(value: Any) -> Any:
+        """
+        Copy mutable containers so callers cannot mutate the cached state.
 
-        with StateManager._cache_lock:
-            StateManager._cache.clear()
+        Parameters
+        ----------
+        value
+            The value to copy.
+
+        Returns
+        -------
+        `Any`
+            A deep copy for `dict` and `list` values, otherwise the value itself.
+        """
+
+        if isinstance(value, dict):
+            return {key: StateManager._clone(item) for key, item in value.items()}
+
+        if isinstance(value, list):
+            return [StateManager._clone(item) for item in value]
+
+        return value
 
     @staticmethod
     def write(variable: str, value: Any) -> None:
@@ -147,9 +167,22 @@ class StateManager:
             The value to associate with the variable.
         """
 
+        StateManager.write_many({variable: value})
+
+    @staticmethod
+    def write_many(updates: dict[str, Any]) -> None:
+        """
+        Write multiple variables to the state file with a single rewrite.
+
+        Parameters
+        ----------
+        updates
+            Mapping of variable names to the values to write.
+        """
+
         with _locked_file(path=constants.APP_STATE_PATH, mode="r+", lock_type=fcntl.LOCK_EX) as f:
             data = _load_state(f)
-            data[variable] = value
+            data.update(StateManager._clone(updates))
 
             f.seek(0)
             json.dump(data, f, indent=4)
@@ -157,20 +190,38 @@ class StateManager:
             f.flush()
             fsync(f.fileno())
 
+            with StateManager._cache_lock:
+                StateManager._cache = data
+                StateManager._version += 1
+
+    @staticmethod
+    def version() -> int:
+        """
+        Get a monotonically increasing version number for the state.
+
+        The version is incremented on every write so callers can cache derived
+        values (such as parsed endpoint routes) and invalidate them when the
+        underlying state changes.
+
+        Returns
+        -------
+        `int`
+            The current state version.
+        """
+
         with StateManager._cache_lock:
-            StateManager._cache.clear()
-            StateManager._cache[variable] = value
+            return StateManager._version
 
     @staticmethod
     def _read(variable: str) -> Any | None:
         """
         Read a variable's value from the state file.
 
-        Uses a process-wide read-through cache to avoid re-parsing the JSON
-        file on every call. The cache is invalidated by :meth:`write`; this is
-        safe because writes are rare relative to reads, and any external
-        process modifying the file out-of-band is not a supported pattern
-        in this application.
+        Uses a process-wide read-through cache of the full state file to avoid
+        re-parsing the JSON file on every call. The cache is kept in sync by
+        :meth:`write` and :meth:`write_many`; this is safe because writes are
+        rare relative to reads, and any external process modifying the file
+        out-of-band is not a supported pattern in this application.
 
         Parameters
         ----------
@@ -184,12 +235,21 @@ class StateManager:
         """
 
         with StateManager._cache_lock:
-            if variable in StateManager._cache:
-                return StateManager._cache[variable]
+            if StateManager._cache is not None:
+                value = StateManager._cache.get(variable)
+            else:
+                value = _MISSING
 
-        with _locked_file(path=constants.APP_STATE_PATH, mode="r", lock_type=fcntl.LOCK_SH) as f:
-            data = _load_state(f)
-            return data.get(variable)
+        if value is _MISSING:
+            with _locked_file(path=constants.APP_STATE_PATH, mode="r", lock_type=fcntl.LOCK_SH) as f:
+                data = _load_state(f)
+
+            with StateManager._cache_lock:
+                if StateManager._cache is None:
+                    StateManager._cache = data
+                value = StateManager._cache.get(variable)
+
+        return StateManager._clone(value)
 
     @staticmethod
     @_enforce_exact_return_type(bool)
@@ -306,7 +366,6 @@ class StateManager:
         return StateManager._read(variable)
 
     @staticmethod
-    @_enforce_exact_return_type(Any)
     def read_any(variable: str) -> Any | None:
         """
         Read a value of any type from the state file without enforcing a specific type.

@@ -73,6 +73,7 @@ class BathymetryProvider:
     def __init__(self, depth_dir: Path, cache_path: Path | None = None) -> None:
         self._lock = threading.Lock()
         self._geojson: dict[str, Any] = {"type": "FeatureCollection", "features": []}
+        self._geojson_bytes: bytes = b'{"type":"FeatureCollection","features":[]}'
         self.ready = False
         self._load_error: str | None = None
 
@@ -93,8 +94,10 @@ class BathymetryProvider:
                 self._write_cache(geojson)
 
             count = len(geojson.get("features", []))
+            geojson_bytes = json.dumps(geojson, separators=(",", ":")).encode("utf-8")
             with self._lock:
                 self._geojson = geojson
+                self._geojson_bytes = geojson_bytes
                 self.ready = True
 
             logger.info(f"Bathymetry layer ready with {count} depth-band polygons.")
@@ -194,3 +197,19 @@ class BathymetryProvider:
 
         with self._lock:
             return self._geojson
+
+    def geojson_bytes(self) -> bytes:
+        """
+        Get the bathymetry GeoJSON FeatureCollection serialized as UTF-8 bytes.
+
+        The serialization is done once at load time so repeated HTTP requests
+        do not re-serialize the (potentially tens of megabytes) document.
+
+        Returns
+        -------
+        `bytes`
+            The UTF-8 encoded JSON document. Check :attr:`ready` before serving.
+        """
+
+        with self._lock:
+            return self._geojson_bytes

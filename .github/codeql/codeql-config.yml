@@ -16,8 +16,11 @@ paths-ignore:
   - ground_station/src/widgets/map_widget/frontend/node_modules/**
   - ros_packages/object_detection/object_detection/cv_library/deepstream_yolo_library/**
 
-  # Firmware is excluded via workflow languages; no C++ runner is configured
-  # because the Teensy/micro-ROS toolchain is not available in CI.
+  # Data assets. Ocean depth/boundary layers ship Natural Earth attribution
+  # pages whose 2007-era <script src="http://..."> tags trip
+  # js/functionality-from-untrusted-source. They are data files, never served
+  # or executed, and excluding them keeps the Security tab actionable.
+  - ground_station/app_data/git_keep/assets/**
 
   # Auto-generated Qt / build system files
   - "**/*.designer.py"

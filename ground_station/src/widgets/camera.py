@@ -115,7 +115,7 @@ class CameraWidget(QWidget):
         self.frame_rate_label.adjustSize()
         self.frame_rate_label.raise_()
 
-        self.image_status_label = QLabel("Click the 'Start' button to activate the camera feeda", parent=self.image_label)
+        self.image_status_label = QLabel("Click the 'Start' button to activate the camera feed.", parent=self.image_label)
         self.image_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image_status_label.setStyleSheet("color: white; font-size: 24px; font-weight: bold;")
         self.image_status_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)

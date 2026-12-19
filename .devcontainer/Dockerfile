@@ -27,9 +27,11 @@ RUN groupadd --gid $USER_GID $USERNAME \
     sudo \
     python3-pip \
     cron \
+    dbus \
     usbutils \
     udev \
     nano \
+    git \
     git-lfs \
     lsof \
     unzip \
@@ -47,6 +49,7 @@ RUN groupadd --gid $USER_GID $USERNAME \
     libxcb-util1 \
     libxcb-image0 \
     libxcb-keysyms1 \
+    libxcb-cursor0 \
     libxcb-render0 \
     libxcb-render-util0 \
     libxcb-shape0 \
@@ -58,12 +61,14 @@ RUN groupadd --gid $USER_GID $USERNAME \
     libxcb-randr0 \
     libxcb-glx0 \
     libxtst6 \
+    libxkbfile1 \
     libxkbcommon-x11-0 \
     libxrender1 \
     libasound2 \
     docker.io \
     ccache \
     libpulse-mainloop-glib0 \
+    libpipewire-0.3-0 \
     mold \
     libcurl4-openssl-dev \
     nlohmann-json3-dev \
@@ -82,8 +87,7 @@ RUN groupadd --gid $USER_GID $USERNAME \
 # -------------------------------
 # Install RealSense / OSRF Gazebo (Separate due to repos)
 # -------------------------------
-RUN add-apt-repository ppa:longsleep/golang-backports -y \
-    && curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | apt-key add - \
+RUN curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | apt-key add - \
     && curl -s https://packages.osrfoundation.org/gazebo.gpg --output /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | tee /etc/apt/sources.list.d/gazebo-stable.list > /dev/null \
     && apt-get update && apt-get install -y --no-install-recommends \
@@ -96,28 +100,9 @@ RUN add-apt-repository ppa:longsleep/golang-backports -y \
 
 
 
-# -------------------------------
-# Ensure that qt5 is installed properly so pyqt installation works
-# -------------------------------
-RUN if [ "$TARGETARCH" = "arm64" ]; then \
-      echo "Building for ARM64. Installing pre-compiled system packages via apt."; \
-      apt-get update && apt-get install -y python3-pyqt5 python3-pyqt5.qtwebengine && rm -rf /var/lib/apt/lists/*; \
-   fi
-
-USER $USERNAME
-
-RUN if [ "$TARGETARCH" = "amd64" ]; then \
-      echo "Building for x86_64. Safe to download PyQt binaries via pip."; \
-      pip install PyQt5==5.15.11 PyQtWebEngine==5.15.7; \
-   fi
-
-
-
-
-
 USER root
 RUN cd /tmp \
-   && git clone --depth 1 https://github.com/libcpr/cpr.git \
+   && git clone --depth 1 --branch 1.14.2 https://github.com/libcpr/cpr.git \
    && cd cpr \
    && mkdir build && cd build \
    && cmake .. -DCPR_USE_SYSTEM_CURL=ON \

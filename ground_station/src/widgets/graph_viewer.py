@@ -4,7 +4,6 @@ from typing import Any
 from urllib.parse import urljoin
 
 import numpy as np
-import numpy.typing as npt
 from requests.exceptions import RequestException
 
 import pyqtgraph as pg
@@ -45,8 +44,9 @@ class GraphViewer(QWidget):
         self.available_keys: list[str] = []
 
         self.history_length: int = 200
-        self.x_axis: deque[np.float64] = deque(maxlen=self.history_length)
-        self.data: dict[str, deque[npt.NDArray[np.float64]]] = {}
+        self.x_axis: deque[float] = deque(maxlen=self.history_length)
+        self.data: dict[str, deque[float]] = {}
+        self.curves: list[pg.PlotDataItem] = []
 
         self.main_layout = QGridLayout()
 
@@ -80,6 +80,7 @@ class GraphViewer(QWidget):
             self.x_axis.clear()
             self.data.clear()
             self.plots.clear()
+            self.curves.clear()
             self.graph_layout_widget.clear()
 
         self.boat_data_signal.emit(request_result)
@@ -90,9 +91,12 @@ class GraphViewer(QWidget):
             return
 
         try:
-            self.available_keys = {
+            available_keys = {
                 key for key in boat_data if (isinstance(boat_data[key], constants.NumberType) and key != "current_waypoint_index")
             }
+            if available_keys != self.available_keys:
+                self.available_keys = available_keys
+
             filtered_values = {key: float(boat_data.get(key, np.nan)) for key in self.important_keys}
 
             current_time = time.time() - constants.SM.read_float("start_time")
@@ -101,7 +105,7 @@ class GraphViewer(QWidget):
             for key, val in filtered_values.items():
                 if key not in self.data:
                     self.data[key] = deque(maxlen=self.history_length)
-                self.data[key].append(np.array([val], dtype=np.float64))
+                self.data[key].append(val)
 
             if not self.plots:
                 num_keys = len(self.important_keys)
@@ -133,15 +137,16 @@ class GraphViewer(QWidget):
 
                     self.plots.append(plot_item)
                     curve = plot_item.plot(pen=pg.mkPen(color=(255, 0, 0)))
+                    self.curves.append(curve)
 
-                    y = np.concatenate(list(self.data[key]))
+                    y = list(self.data[key])
                     x = list(self.x_axis)[-len(y) :]
                     curve.setData(x, y)
 
             else:
                 for i, key in enumerate(self.data.keys()):
-                    curve = self.plots[i].listDataItems()[0]
-                    y = np.concatenate(list(self.data[key]))
+                    curve = self.curves[i]
+                    y = list(self.data[key])
                     x = list(self.x_axis)[-len(y) :]
                     curve.setData(x, y)
 
@@ -196,6 +201,7 @@ class GraphViewer(QWidget):
         self.x_axis.clear()
         self.data.clear()
         self.plots.clear()
+        self.curves.clear()
         self.graph_layout_widget.clear()
         logger.info(f"Selected graphs updated: {', '.join(selected_keys)}")
 
@@ -205,8 +211,22 @@ class GraphViewer(QWidget):
         self.x_axis.clear()
         self.data.clear()
         self.plots.clear()
+        self.curves.clear()
         self.graph_layout_widget.clear()
         logger.info("Cleared all graphs and data.")
+
+    def shutdown(self) -> None:
+        """
+        Stop the telemetry fetcher thread.
+
+        The fetcher has no Qt parent, so :meth:`QMainWindow.closeEvent`'s
+        ``findChildren(QThread)`` sweep does not reach it. Without this, the thread keeps
+        emitting ``data_fetched`` while the window tears down, delivering telemetry slots
+        to a :class:`GroundStationWidget` whose map page is already being released.
+        """
+
+        self.telemetry_handler.requestInterruption()
+        self.telemetry_handler.wait(2000)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """
@@ -224,8 +244,7 @@ class GraphViewer(QWidget):
             The close event that triggered this method.
         """
 
-        self.telemetry_handler.requestInterruption()
-        self.telemetry_handler.wait()
+        self.shutdown()
         super().closeEvent(event)
 
 

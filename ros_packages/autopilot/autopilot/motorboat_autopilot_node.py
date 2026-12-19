@@ -30,7 +30,7 @@ class MotorboatAutopilotNode(Node):
     The autopilot takes in a bunch of sensor data and waypoints and attempts to traverses through
     the waypoints by continuously publishing to the propeller motor control struct and rudder angle topics.
 
-    The main function that you should pay attention to is ``update_ros_topics``,
+    The main function that you should pay attention to is :meth:`update_ros_topics`,
     since this is the function that is called periodically on a timer.
 
     NOTE: All units are in standard SI units and angles are generally measured in degrees unless otherwise specified.
@@ -62,7 +62,10 @@ class MotorboatAutopilotNode(Node):
         self.autopilot_refresh_timer = self.create_timer(autopilot_refresh_period, self.update_ros_topics)
 
         self.create_subscription(String, "/autopilot_parameters", self.autopilot_parameters_callback, 10)
+
         self.create_subscription(WaypointList, "/waypoint_path", self.waypoint_path_callback, 10)
+        self.create_subscription(Bool, "/waypoints_is_empty", self.is_waypoints_list_empty_callback, 10)
+
         self.create_subscription(NavSatFix, "/position", self.position_callback, qos_profile_sensor_data)
         self.create_subscription(Twist, "/velocity", self.velocity_callback, qos_profile_sensor_data)
         self.create_subscription(Float32, "/heading", self.heading_callback, qos_profile_sensor_data)
@@ -123,21 +126,22 @@ class MotorboatAutopilotNode(Node):
     def rc_data_callback(self, rc_data_message: RCData) -> None:
         """
         This callback is called whenever there is new data about what is being pressed on the remote control.
-        Whenever this callback is called, a couple of things happen:
+        Whenever this callback is called, the following things happen:
         1. We check whether or not we are trying to zero the rudder and if we have, then we should handle that.
 
         2. We need to keep track of if we are entering hold heading mode, and if we are,
         then we need to keep track of the current heading, since that heading is the one we will need to hold.
 
-        3. We set the SailboatControlMode based on a specific combination of toggles to determine whether we are in
+        3. We set the :enum:`MotorboatControlMode` based on a specific combination of toggles to determine whether we are in
         full rc mode, full autopilot mode, or one of the semi autonomous modes.
-        Finally, we need to set the propeller control mode based on the toggles to determine whether we are controlling
+
+        Finally, we need to set the :enum:`PropellerMotorControlMode` based on the toggles to determine whether we are controlling
         the propeller based on current output, duty cycle output, or propeller RPM.
 
         Parameters
         ----------
         rc_data_message
-            A struct that contains all of the data on what is pressed on the remote control
+            A struct that contains all of the data on what is pressed on the remote control.
         """
 
         self.last_rc_data_received_time = time.time()
@@ -240,10 +244,10 @@ class MotorboatAutopilotNode(Node):
     def waypoint_path_callback(self, waypoint_path: WaypointList) -> None:
         """
         Callback function that is called whenever there is a new waypoint list message.
-        Converts the list of ROS2 ``NavSatFix`` objects to a list of ``Position`` objects,
+        Converts the list of ROS2 :class:`NavSatFix` objects to a list of :class:`Position` objects,
         which are a custom datatype that has some useful helper methods.
 
-        The waypoints are stored as the mission and an obstacle-avoiding path is planned
+        The waypoints are stored as the mission and an obstacle avoiding path is planned
         through them, which is what is actually handed to the motorboat autopilot.
 
         Parameters
@@ -266,6 +270,24 @@ class MotorboatAutopilotNode(Node):
         self.motorboat_autopilot.reset()
         self.motorboat_autopilot.update_waypoints_list(mission_waypoints)
         
+
+    def is_waypoints_list_empty_callback(self, is_empty: Bool) -> None:
+        """
+        Callback function that is called whenever there is a new message on the `/waypoints_is_empty` topic.
+        This topic is published by the telemetry node and indicates whether or not the waypoints list is empty.
+
+        This is needed since an empty waypoints list being published to the autopilot doesn't actually mean that
+        no waypoints exist on the telemetry server, it just means that the telemetry server doesn't have any waypoints
+        to send to the autopilot at the moment.
+
+        Parameters
+        ----------
+        is_empty
+            A ROS2 message that contains a boolean indicating whether or not the waypoints list is empty.
+        """
+
+        if is_empty.data:
+            self.motorboat_autopilot.reset()
 
 
     def position_callback(self, position: NavSatFix) -> None:
@@ -290,11 +312,13 @@ class MotorboatAutopilotNode(Node):
 
     def emergency_stop_callback(self, should_emergency_stop: Bool)-> None:
         """
-        A callback function for the /object_detection_emergency_stop topic.
+        A callback function for the `/object_detection_emergency_stop` topic.
+
         If this topic has a 'true' in it and we are on a waypoint mission,
         then we need to emergency stop the boat until the emergency stop is
         turned to 'false'.
         """
+
         if should_emergency_stop.data and self.motorboat_control_mode == MotorboatControlModes.WAYPOINT_MISSION:
             self.motorboat_control_mode = MotorboatControlModes.EMERGENCY_STOP
 
@@ -306,7 +330,7 @@ class MotorboatAutopilotNode(Node):
 
     def update_ros_topics(self) -> None:
         """
-        This is the main function that is called constantely by the timer.
+        This is the main function that is called constantly by the timer.
         Updates the propeller control struct and rudder angle topics based on the output of the autopilot controller.
         """
 

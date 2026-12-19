@@ -1,4 +1,5 @@
 import json
+import random
 from math import atan2, degrees, floor
 from pathlib import Path
 from random import gauss
@@ -12,7 +13,7 @@ from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from sensor_msgs.msg import NavSatFix
 
-from autoboat_msgs.msg import ObjectDetectionResult, ObjectDetectionResultsList
+from autoboat_msgs.msg import ObjectDetectionFrameResults, ObjectDetectionResult, ObjectDetectionResultsList
 
 
 class SimulationCameraEngine(Node):
@@ -25,7 +26,9 @@ class SimulationCameraEngine(Node):
 
         self.camera_focal_length_meter = camera_engine_config["camera"]["focal_length_millimeter"] / 1000
         self.camera_max_detection_depth_meter = camera_engine_config["camera"]["max_detection_depth_meter"]
+        self.camera_stereo_baseline_meter = camera_engine_config["camera"]["stereo_baseline_millimeter"] / 1000
         self.object_array = camera_engine_config["object_array"]
+        self.probability_object_detection_fails = camera_engine_config["probability_object_detection_fails"]
         self.object_detection_noise_standard_deviation_pixels = camera_engine_config["object_detection_noise_standard_deviation_pixels"]
 
         self.camera_pixel_pitch_meter = camera_engine_config["camera"]["pixel_pitch_micrometer"] / 1000000
@@ -54,31 +57,64 @@ class SimulationCameraEngine(Node):
     def odometry_callback(self, odometry: Odometry) -> None:
         """A callback function to get the current odometry of the boat."""
         self.odometry = odometry
+        
+        
+    def offset_camera_position(self, left_offset_meter: float) -> NavSatFix:
+        """Compute the GPS position of a camera offset laterally (to the left) from self.position."""
+        if left_offset_meter == 0.0:
+            return self.position
 
-    def update_ros_topics(self) -> None:
-        """A periodically called function that publishes fake object detection data to the autopilot and triangulation engine."""
+        orientation = self.odometry.pose.pose.orientation
+        rotation = Rotation.from_quat([orientation.x, orientation.y, orientation.z, orientation.w])
 
+        # rotation matrix is in FLU->ENU format
+        east_offset, north_offset, up_offset = rotation.apply([0.0, left_offset_meter, 0.0])
+
+        # navpy.ned2lla returns NaN when both north and east offsets are zero
+        if east_offset == 0.0 and north_offset == 0.0:
+            offset_position = NavSatFix()
+            offset_position.latitude = float(self.position.latitude)
+            offset_position.longitude = float(self.position.longitude)
+            offset_position.altitude = float(self.position.altitude + up_offset)
+            return offset_position
+
+        latitude, longitude, altitude = navpy.ned2lla(
+            [north_offset, east_offset, -up_offset],
+            self.position.latitude,
+            self.position.longitude,
+            self.position.altitude,
+        )
+
+        offset_position = NavSatFix()
+        offset_position.latitude = float(latitude)
+        offset_position.longitude = float(longitude)
+        offset_position.altitude = float(altitude)
+        return offset_position
+
+
+    def compute_object_detection_results(self, position: NavSatFix) -> ObjectDetectionFrameResults:
+        """
+        Used by update_ros_topics and computes the object detection results for a single camera position.
+        In a stereo camera setup, this is called individually for the left and right cameras.
+        """
+        
         twist = Twist()
         twist.linear = self.odometry.twist.twist.linear
         twist.angular = self.odometry.twist.twist.angular
 
         orientation = self.odometry.pose.pose.orientation
-        x = orientation.x
-        y = orientation.y
-        z = orientation.z
-        w = orientation.w
+        rotation: Rotation = Rotation.from_quat([orientation.x, orientation.y, orientation.z, orientation.w])
 
-        rotation: Rotation = Rotation.from_quat([x, y, z, w])
-
-        object_detection_results: list = []
-
+        object_detection_results: list[ObjectDetectionResult] = []
+        
+        
         # Compute perspective projection
         # https://cseweb.ucsd.edu/classes/fa12/cse252A-a/lec4.pdf
         # https://www.cse.unr.edu/~bebis/CS791E/Notes/PerspectiveProjection.pdf
         for obj in self.object_array:
             local_y, local_x, local_down = navpy.lla2ned(
                 obj["latitude"], obj["longitude"], 0,
-                self.position.latitude, self.position.longitude, self.position.altitude
+                position.latitude, position.longitude, position.altitude
             )
             local_z = -1 * local_down
 
@@ -120,11 +156,13 @@ class SimulationCameraEngine(Node):
             # Make sure that we don't see any objects that are too far away or behind us.
             # Also make sure that we don't see any objects out of frame
             # Also check if the object is horizontally and vertically out of bounds
+            # Also check if the object detection failed (ie the computer vision model wasn't able to find the object in frame)
             if (
                 object_location_relative_to_camera[2] > self.camera_max_detection_depth_meter or
                 object_location_relative_to_camera[2] < 0 or
                 abs(object_pixel_location_x) > (self.camera_number_of_pixels_along_width / 2) or
-                abs(object_pixel_location_y) > (self.camera_number_of_pixels_along_height / 2)
+                abs(object_pixel_location_y) > (self.camera_number_of_pixels_along_height / 2) or
+                random.random() < self.probability_object_detection_fails
             ):
                 continue
 
@@ -150,7 +188,24 @@ class SimulationCameraEngine(Node):
                 )
             )
 
-        self.object_detection_results_publisher.publish(ObjectDetectionResultsList(detection_results=object_detection_results))
+        return ObjectDetectionFrameResults(detection_results=object_detection_results)
+
+
+        
+    
+    
+    def update_ros_topics(self) -> None:
+        """A periodically called function that publishes fake object detection data to the autopilot and triangulation engine."""
+        half_baseline_meter = self.camera_stereo_baseline_meter / 2
+        left_camera_position = self.offset_camera_position(half_baseline_meter)
+        right_camera_position = self.offset_camera_position(-half_baseline_meter)
+
+        left_frame_results = self.compute_object_detection_results(left_camera_position)
+        right_frame_results = self.compute_object_detection_results(right_camera_position)
+
+        self.object_detection_results_publisher.publish(
+            ObjectDetectionResultsList(detection_results=[left_frame_results, right_frame_results])
+        )
 
 
 

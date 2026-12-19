@@ -1,5 +1,4 @@
 import {
-    control,
     type Icon,
     icon,
     map as LeafletMap,
@@ -12,6 +11,9 @@ import "leaflet/dist/leaflet.css";
 import "leaflet-rotatedmarker";
 import "leaflet-draw";
 import "leaflet-draw/dist/leaflet.draw.css";
+import "./styles/lat_lon_grid.css";
+import "./styles/measure.css";
+import "./styles/zoom_scale_row.css";
 
 import { BathymetryManager } from "./bathymetry";
 import { BoatManager } from "./boat";
@@ -20,17 +22,19 @@ import { KeybindHandler, type KeybindMap } from "./keybinds";
 import { LandBoundaryManager } from "./land_boundary";
 import { ObstacleManager } from "./obstacles";
 import { PlannedPathManager } from "./planned_path";
+import { LatLonGridManager } from "./lat_lon_grid";
+import { MeasureManager } from "./measure";
 import { SVGManager } from "./svg";
 import { TrackManager } from "./track";
 import type { LatLngTuple } from "./types";
 import { WaypointManager } from "./waypoints";
+import { ZoomScaleRowControl } from "./zoom_scale_row";
 
 class MapInterface {
     // note that lower zoom levels are more zoomed out
     // and higher zoom levels are more zoomed in
     static readonly MIN_ZOOM = 3;
     static readonly MAX_ZOOM = 20;
-
     static readonly mapOptions: MapOptions = {
         center: [0, 0],
         zoom: 13,
@@ -42,8 +46,13 @@ class MapInterface {
             [90, 180]
         ],
         maxBoundsViscosity: 1.0,
-        attributionControl: true
+        attributionControl: true,
+
+        // the zoom buttons are added manually below, so they can be positioned
+        // in the bottom right corner above the attribution line
+        zoomControl: false
     };
+
     static readonly iconCache = new Map<string, Icon>();
     static readonly assetsUrl = `http://localhost:${import.meta.env.ASSET_SERVER_PORT ?? "8000"}`;
     static readonly waypointsUrl = `http://localhost:${import.meta.env.MAP_CALLBACK_PORT ?? "8001"}/waypoints`;
@@ -54,6 +63,21 @@ class MapInterface {
 
     lastFocusedTimestamp = 0;
     private waypointHistory: { type: "add" | "remove"; waypoint: LatLngTuple; color?: string }[] = [];
+
+    // MapTiler keys, tried in order. A revoked or over-quota key still answers
+    // with a valid (error) tile image instead of failing the request, so the map
+    // would silently go blank; instead the next key is used.
+    static readonly mapTilerKeys = ["21bF5koC68eFHXyf2U6o", "cgMC3WGf9i7Di4lU79UT"];
+
+    /**
+     * Waypoint adds awaiting a log line. `add_waypoint` is called once per
+     * waypoint when Python restores a mission or runs the 500-waypoint test,
+     * so adds are coalesced and reported as a single summary instead of
+     * flooding the Qt console with one line per waypoint.
+     */
+    private pendingWaypointAdds: LatLngTuple[] = [];
+    private waypointAddLogTimeout: ReturnType<typeof setTimeout> | undefined;
+
     map: LeafletMapType;
 
     readonly waypoint_manager: WaypointManager;
@@ -66,6 +90,8 @@ class MapInterface {
     readonly land_boundary_manager: LandBoundaryManager;
     readonly obstacle_manager: ObstacleManager;
     readonly planned_path_manager: PlannedPathManager;
+    readonly measure_manager: MeasureManager;
+    readonly lat_lon_grid_manager: LatLonGridManager;
 
     static getMarkerIcon(color: string): Icon {
         const key = `marker-${color}`;
@@ -95,10 +121,25 @@ class MapInterface {
         });
     }
 
-    constructor() {
-        this.map = LeafletMap("map", MapInterface.mapOptions);
-        const mapTilerKey = "M9yBkV9J49pYUg5o8SGC";
-        tileLayer(`https://api.maptiler.com/maps/openstreetmap/{z}/{x}/{y}.jpg?key=${mapTilerKey}`, {
+    /**
+     * Add the MapTiler base layer, using the first key that still works.
+     *
+     * A revoked or over-quota key makes MapTiler answer `403` with a valid PNG
+     * saying the key is invalid, so Leaflet's `tileerror` never fires and the
+     * map would just go blank. The keys are therefore probed with `fetch`,
+     * which can read the status code, before a layer is created.
+     */
+    async _add_map_tiler_layer(): Promise<void> {
+        const index = await this._find_working_map_tiler_key();
+        if (index === -1) {
+            console.error("All MapTiler keys are failing, the base map will stay blank");
+            return;
+        }
+
+        const key = MapInterface.mapTilerKeys[index];
+        console.info(`Using MapTiler key ${index + 1} of ${MapInterface.mapTilerKeys.length}`);
+
+        const layer = tileLayer(`https://api.maptiler.com/maps/openstreetmap/{z}/{x}/{y}.jpg?key=${key}`, {
             minZoom: MapInterface.MIN_ZOOM,
             maxZoom: MapInterface.MAX_ZOOM,
             tileSize: 512,
@@ -109,9 +150,55 @@ class MapInterface {
             crossOrigin: true
         }).addTo(this.map);
 
+        // Tiles fail in bulk when the network drops, so warn only once per layer
+        // instead of on every failed tile, which would flood the log while panning.
+        let tileErrorLogged = false;
+        layer.on("tileerror", () => {
+            if (tileErrorLogged) {
+                return;
+            }
+
+            tileErrorLogged = true;
+            console.warn("Some map tiles failed to load, the base map may be incomplete");
+        });
+
         // have to set max bounds after adding the maptiler layer, otherwise it will be overridden
         // and the map will be able to pan outside of the bounds
         this.map.setMaxBounds(MapInterface.mapOptions.maxBounds);
+    }
+
+    /**
+     * Probe each MapTiler key with a single tile request.
+     *
+     * Returns the index of the first key that returns a real tile. When the
+     * network itself is unreachable the first key is returned so the layer is
+     * still created and its tiles load once connectivity returns; `-1` means
+     * every key answered and rejected the request.
+     */
+    async _find_working_map_tiler_key(): Promise<number> {
+        for (let index = 0; index < MapInterface.mapTilerKeys.length; index += 1) {
+            const key = MapInterface.mapTilerKeys[index];
+            try {
+                const response = await fetch(`https://api.maptiler.com/maps/openstreetmap/0/0/0.jpg?key=${key}`, {
+                    method: "HEAD"
+                });
+                if (response.ok) {
+                    return index;
+                }
+                console.warn(`MapTiler key ${index + 1} is not usable (${response.status}), trying the next key`);
+            } catch (error) {
+                console.error("Could not reach MapTiler, using the first key:", error);
+                return 0;
+            }
+        }
+
+        return -1;
+    }
+
+    constructor() {
+        console.info("Initializing map interface");
+        this.map = LeafletMap("map", MapInterface.mapOptions);
+        void this._add_map_tiler_layer();
 
         this.waypoint_manager = new WaypointManager(
             this.map,
@@ -128,8 +215,13 @@ class MapInterface {
         this.obstacle_manager = new ObstacleManager(this.map, this.syncObstacles.bind(this));
         this.planned_path_manager = new PlannedPathManager(this.map);
 
-        // add zoom control buttons to the map
-        control.scale().addTo(this.map);
+        // Keep the compass, scale bar, and zoom buttons together at the bottom
+        // right so the left edge stays free for latitude labels. The measure
+        // tool is registered last so it renders on top of them.
+        new ZoomScaleRowControl(this.svg_manager.getCompassControl()).addTo(this.map);
+
+        this.measure_manager = new MeasureManager(this.map);
+        this.lat_lon_grid_manager = new LatLonGridManager(this.map);
 
         this.map.createPane("bathyPane");
         const bathyPane = this.map.getPane("bathyPane");
@@ -142,6 +234,7 @@ class MapInterface {
         this.keybind_handler.register("zoom_in", () => this.map.zoomIn());
         this.keybind_handler.register("zoom_out", () => this.map.zoomOut());
         this.keybind_handler.register("undo_waypoint", () => this.undo_last_waypoint());
+        this.keybind_handler.register("toggle_measure", () => this.measure_manager.toggle());
 
         let moveTimeout: ReturnType<typeof setTimeout> | undefined;
         this.map.on("move", () => {
@@ -153,6 +246,10 @@ class MapInterface {
         });
 
         this.map.on("click", (event: LeafletMouseEvent) => {
+            if (this.measure_manager.isMeasuring()) {
+                return;
+            }
+
             void this.handleMapClick(event.latlng.lat, event.latlng.lng);
         });
 
@@ -161,7 +258,7 @@ class MapInterface {
             // while the obstacle draw/edit control is active, right-clicks belong to
             // polygon editing and must never delete waypoints (mirrors the left-click
             // guard in handleMapClick). The obstacle manager handles them instead.
-            if (this.obstacle_manager.isDrawEnabled()) {
+            if (this.obstacle_manager.isDrawEnabled() || this.measure_manager.isMeasuring()) {
                 return;
             }
 
@@ -174,10 +271,13 @@ class MapInterface {
                     const removed = this.waypoint_manager.pop(closestIndex);
                     if (removed) {
                         this.waypointHistory.push({ type: "remove", waypoint: removed, color });
+                        console.info(`Removed waypoint at ${removed[0].toFixed(5)}, ${removed[1].toFixed(5)}`);
                     }
                 }
             }
         });
+
+        console.info("Map interface ready");
     }
 
     /**
@@ -193,7 +293,10 @@ class MapInterface {
         if (this.obstacle_manager.isDrawEnabled()) {
             return;
         }
+        console.info(`Map click at ${lat.toFixed(5)}, ${lon.toFixed(5)}`);
+
         if (!(await this.shouldAddWaypoint(lat, lon))) {
+            console.info("Waypoint placement declined");
             return;
         }
 
@@ -214,7 +317,7 @@ class MapInterface {
         try {
             const response = await fetch(url);
             if (!response.ok) {
-                console.error("Failed to check land status");
+                console.error(`Land check failed (HTTP ${response.status}), adding the waypoint anyway`);
                 return true;
             }
 
@@ -239,10 +342,10 @@ class MapInterface {
             });
 
             if (!response.ok) {
-                console.error("Failed to sync waypoints");
+                console.error(`Failed to sync ${snapshot.length} waypoints (HTTP ${response.status})`);
             }
         } catch (error) {
-            console.error("Error syncing waypoints:", error);
+            console.error(`Error syncing ${snapshot.length} waypoints:`, error);
         }
     }
 
@@ -318,6 +421,39 @@ class MapInterface {
     add_waypoint(lat: number, lon: number): void {
         this.waypoint_manager.add(lat, lon);
         this.waypointHistory.push({ type: "add", waypoint: [lat, lon] });
+        this._queue_waypoint_add_log(lat, lon);
+    }
+
+    /**
+     * Report waypoint adds as one log line per burst.
+     *
+     * A single clicked waypoint logs immediately on the next tick; a bulk add
+     * (mission restore, test waypoints) collapses into one summary line.
+     */
+    private _queue_waypoint_add_log(lat: number, lon: number): void {
+        this.pendingWaypointAdds.push([lat, lon]);
+
+        if (this.waypointAddLogTimeout !== undefined) {
+            return;
+        }
+
+        this.waypointAddLogTimeout = setTimeout(() => {
+            this.waypointAddLogTimeout = undefined;
+            const added = this.pendingWaypointAdds;
+            this.pendingWaypointAdds = [];
+
+            if (added.length === 1) {
+                const [only] = added;
+                if (only) {
+                    console.info(
+                        `Added waypoint at ${only[0].toFixed(5)}, ${only[1].toFixed(5)} (${this.waypoint_manager.waypoints.length} total)`
+                    );
+                }
+                return;
+            }
+
+            console.info(`Added ${added.length} waypoints (${this.waypoint_manager.waypoints.length} total on the map)`);
+        }, 0);
     }
 
     remove_waypoint(index: number): void {
@@ -329,16 +465,22 @@ class MapInterface {
         const removed = this.waypoint_manager.pop(index);
         if (removed) {
             this.waypointHistory.push({ type: "remove", waypoint: removed, color });
+            console.info(
+                `Removed waypoint at ${removed[0].toFixed(5)}, ${removed[1].toFixed(5)} (${this.waypoint_manager.waypoints.length} left)`
+            );
         }
     }
 
     change_color_waypoints(color: string): void {
         this.waypoint_manager.changeColor(color);
+        console.info(`Changed all waypoints to ${color}`);
     }
 
     clear_waypoints(): void {
+        const count = this.waypoint_manager.waypoints.length;
         this.waypoint_manager.clear();
         this.waypointHistory = [];
+        console.info(`Cleared ${count} waypoints`);
     }
 
     undo_last_waypoint(): void {
@@ -348,6 +490,7 @@ class MapInterface {
 
         const op = this.waypointHistory.pop();
         if (!op) {
+            console.info("Nothing to undo");
             return;
         }
 
@@ -356,36 +499,45 @@ class MapInterface {
             if (index !== -1) {
                 this.waypoint_manager.pop(index);
             }
+            console.info(`Undid adding a waypoint at ${op.waypoint[0].toFixed(5)}, ${op.waypoint[1].toFixed(5)}`);
         } else {
             this.waypoint_manager.add(op.waypoint[0], op.waypoint[1], op.color);
+            console.info(`Undid removing a waypoint at ${op.waypoint[0].toFixed(5)}, ${op.waypoint[1].toFixed(5)}`);
         }
     }
 
     add_buoy(lat: number, lon: number): void {
         this.buoy_manager.add(lat, lon);
+        console.info(`Added buoy at ${lat.toFixed(5)}, ${lon.toFixed(5)}`);
     }
 
     remove_buoy(index: number): void {
         this.buoy_manager.remove(index);
+        console.info(`Removed buoy ${index}`);
     }
 
     clear_buoys(): void {
         this.buoy_manager.clear();
+        console.info("Cleared all buoys");
     }
 
     clear_track(): void {
         this.track_manager.clear();
+        console.info("Cleared the boat track");
     }
 
     set_track_visible(visible: boolean): void {
         this.track_manager.setVisible(visible);
+        console.info(`Boat track ${visible ? "shown" : "hidden"}`);
     }
 
     set_bathymetry_visible(visible: boolean): void {
+        console.info(`Bathymetry layer ${visible ? "enabled" : "disabled"}`);
         void this.bathymetry_manager.setVisible(visible);
     }
 
     set_land_boundary_visible(visible: boolean): void {
+        console.info(`Land boundary layer ${visible ? "enabled" : "disabled"}`);
         void this.land_boundary_manager.setVisible(visible);
     }
 
@@ -417,6 +569,21 @@ class MapInterface {
         this.planned_path_manager.setVisible(visible);
     }
 
+    toggle_measure(): void {
+        this.measure_manager.toggle();
+        console.info(`Measure tool ${this.measure_manager.isMeasuring() ? "started" : "finished"}`);
+    }
+
+    clear_measure(): void {
+        this.measure_manager.clear();
+        console.info("Cleared the measurement");
+    }
+
+    set_latlon_grid_visible(visible: boolean): void {
+        this.lat_lon_grid_manager.setVisible(visible);
+        console.info(`Lat/lon grid ${visible ? "shown" : "hidden"}`);
+    }
+
     remove_all_svgs(): void {
         this.svg_manager.removeAllSvgs();
     }
@@ -435,6 +602,20 @@ class MapInterface {
 
     update_compass_svg(degree: number): void {
         this.svg_manager.updateCompassSvg(degree);
+    }
+
+    update_diagnostics_svgs(
+        noSailHTML: string,
+        velocityHTML: string,
+        windHTML: string,
+        size: number,
+        compassDegree: number
+    ): void {
+        const location = this.boat_manager.getLocation();
+        this.svg_manager.updateNoSailSvg(noSailHTML, size, location);
+        this.svg_manager.updateVelocitySvg(velocityHTML, size, location);
+        this.svg_manager.updateWindSvg(windHTML);
+        this.svg_manager.updateCompassSvg(compassDegree);
     }
 
     set_keybinds(bindings: KeybindMap): void {
@@ -500,6 +681,10 @@ declare global {
     }
 }
 
+// The Python side polls for `window.map` becoming callable rather than waiting on
+// an event, so there is nothing to announce here: an event dispatched at this point
+// would fire before any listener could be registered, which is what silently dropped
+// startup calls such as restoring saved map features.
 window.map = map;
 
 export default map;

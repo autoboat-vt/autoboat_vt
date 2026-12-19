@@ -70,9 +70,9 @@ void propeller_motor::should_propeller_motor_be_powered_callback(const void *msg
     const std_msgs__msg__Bool *should_propeller_motor_be_powered_msg = (const std_msgs__msg__Bool *)msg_in;
 
     if (should_propeller_motor_be_powered_msg->data)
-        gpio_put(RELAY_PIN, 0);
+        close_contactor(CONTACTOR_DRIVER_IN_A_PIN);
     else
-        gpio_put(RELAY_PIN, 1);
+        open_contactor(CONTACTOR_DRIVER_IN_A_PIN);
 }
 
 void propeller_motor::propeller_motor_create_subscription(rcl_node_t *microros_node)
@@ -135,7 +135,7 @@ void current_rudder::add_rudder_angle_to_executor(rclc_executor_t *executor)
 void current_rudder::desired_rudder_angle_received_callback(const void *msg_in)
 {
     const std_msgs__msg__Float32 *msg = (const std_msgs__msg__Float32 *)msg_in;
-    current_rudder::desired_angle = (msg->data);
+    current_rudder::desired_angle = -(msg->data);
 
     if (current_rudder::desired_angle > MAX_RUDDER_ANGLE)
         current_rudder::desired_angle = MAX_RUDDER_ANGLE;
@@ -216,6 +216,35 @@ void rudder_debug::create_rudder_debug_publisher(rcl_node_t *microros_node){
         rudder_debug::debug_publisher_topic.c_str());
 }
 
+//------------------MAGNETOMETER-DATA---------------------
+void magnetometer_data::create_compass_quaternion_publisher(rcl_node_t *microros_node)
+{
+    rclc_publisher_init_default(
+        &magnetometer_data::compass_quaternion_publisher,
+        microros_node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Quaternion),
+        magnetometer_data::quaternion_topic.c_str());
+}
+
+void magnetometer_data::create_compass_linear_acceleration_publisher(rcl_node_t *microros_node)
+{
+    rclc_publisher_init_default(
+        &magnetometer_data::compass_linear_acceleration_publisher,
+        microros_node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Vector3),
+        magnetometer_data::linear_acceleration_topic.c_str());
+}
+
+void magnetometer_data::create_compass_angular_acceleration_publisher(rcl_node_t *microros_node)
+{
+    rclc_publisher_init_default(
+        &magnetometer_data::compass_angular_acceleration_publisher,
+        microros_node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Vector3),
+        magnetometer_data::angular_acceleration_topic.c_str());
+}
+
+
 //----------------MICROROS-CLASS----------------------------------
 Microros::Microros(){
 
@@ -279,8 +308,8 @@ void Microros::initialize_theseus_peripherals()
     // Heading publisher
     current_heading::create_heading_publisher(&microros_node);
 
-
-    
+    // Magnetometer publishers
+    magnetometer_data::create_compass_quaternion_publisher(&microros_node);
+    magnetometer_data::create_compass_linear_acceleration_publisher(&microros_node);
+    magnetometer_data::create_compass_angular_acceleration_publisher(&microros_node);
 }
-
-
